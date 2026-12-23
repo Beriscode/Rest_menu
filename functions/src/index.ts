@@ -23,6 +23,9 @@ export const createStaffUser = onCall(async (request) => {
   if (!auth) {
     throw new HttpsError('unauthenticated', 'User must be authenticated to create staff.');
   }
+  if (auth.token?.firebase?.sign_in_provider === 'anonymous') {
+    throw new HttpsError('permission-denied', 'Anonymous accounts cannot create staff.');
+  }
 
   const rawName = data?.name;
   const rawEmail = data?.email;
@@ -333,6 +336,28 @@ export const bootstrapAdmin = onCall(async (request) => {
   if (!email) {
     throw new HttpsError('failed-precondition', 'Authenticated account must have a verified email address.');
   }
+  if (authUser.emailVerified !== true) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Email address must be verified before initializing the System Administrator.'
+    );
+  }
+
+  const allowedEmailsRaw = (process.env.BOOTSTRAP_ADMIN_EMAILS || '').trim();
+  if (allowedEmailsRaw) {
+    const allowedEmails = new Set(
+      allowedEmailsRaw
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (allowedEmails.size > 0 && !allowedEmails.has(email)) {
+      throw new HttpsError(
+        'permission-denied',
+        'This email address is not authorized to initialize the System Administrator.'
+      );
+    }
+  }
 
   const displayName =
     (typeof data?.displayName === 'string' && data.displayName.trim())
@@ -340,39 +365,58 @@ export const bootstrapAdmin = onCall(async (request) => {
       : (authUser.displayName || email.split('@')[0] || 'System Admin');
 
   const db = admin.firestore();
-
-  // Check one-time bootstrap guard outside & inside transaction
-  const existingGlobalAdmins = await db
-    .collection('users')
-    .where('globalRole', '==', 'system_admin')
-    .limit(1)
-    .get();
-  const existingRoleAdmins = await db
-    .collection('users')
-    .where('role', '==', 'system_admin')
-    .limit(1)
-    .get();
-
-  const existingAdminDoc = existingGlobalAdmins.docs[0] || existingRoleAdmins.docs[0];
-  if (existingAdminDoc && existingAdminDoc.id !== callerId) {
-    throw new HttpsError(
-      'failed-precondition',
-      'System Administrator has already been initialized. Please contact your administrator for staff onboarding.'
-    );
-  }
-
   const nowMs = Date.now();
   const shortCode = callerId.slice(0, 6).toUpperCase();
   const nameParts = displayName.split(/\s+/);
   const membershipId = `${organizationId}_${callerId}`;
 
+  const bootstrapLockRef = db.doc('systemBootstrap/admin');
+  const globalAdminQuery = db
+    .collection('users')
+    .where('globalRole', '==', 'system_admin')
+    .limit(1);
+  const roleAdminQuery = db
+    .collection('users')
+    .where('role', '==', 'system_admin')
+    .limit(1);
+
   await db.runTransaction(async (tx) => {
+    const bootstrapLockSnap = await tx.get(bootstrapLockRef);
+    if (bootstrapLockSnap.exists && bootstrapLockSnap.data()?.adminUid !== callerId) {
+      throw new HttpsError(
+        'failed-precondition',
+        'System Administrator has already been initialized. Please contact your administrator for staff onboarding.'
+      );
+    }
+
+    const [existingGlobalAdmins, existingRoleAdmins] = await Promise.all([
+      tx.get(globalAdminQuery),
+      tx.get(roleAdminQuery),
+    ]);
+    const existingAdminDoc = existingGlobalAdmins.docs[0] || existingRoleAdmins.docs[0];
+    if (existingAdminDoc && existingAdminDoc.id !== callerId) {
+      throw new HttpsError(
+        'failed-precondition',
+        'System Administrator has already been initialized. Please contact your administrator for staff onboarding.'
+      );
+    }
+
     const orgRef = db.doc(`organizations/${organizationId}`);
     const orgSnap = await tx.get(orgRef);
     const userRef = db.doc(`users/${callerId}`);
     const staffRef = db.doc(`organizations/${organizationId}/staff/${callerId}`);
     const membershipRef = db.doc(`memberships/${membershipId}`);
     const auditRef = db.collection(`organizations/${organizationId}/auditLogs`).doc();
+
+    if (!bootstrapLockSnap.exists) {
+      tx.set(bootstrapLockRef, {
+        initialized: true,
+        adminUid: callerId,
+        email,
+        organizationId,
+        initializedAt: nowMs,
+      });
+    }
 
     if (!orgSnap.exists) {
       tx.set(orgRef, {
