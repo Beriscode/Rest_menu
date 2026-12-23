@@ -1,0 +1,274 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Global authenticated user profile and RBAC metadata",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "photoFileName": { "type": "string", "maxLength": 255 },
+        "role": {
+          "type": "string",
+          "enum": ["system_admin", "owner", "manager", "supervisor", "cashier", "waiter", "kitchen", "viewer", "guest"]
+        },
+        "globalRole": { "type": "string", "enum": ["system_admin", "USER"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_APPROVAL", "REJECTED", "SUSPENDED"] },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "defaultOrganizationId": { "type": "string", "maxLength": 128 },
+        "registeredByOrg": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["email", "globalRole", "status"]
+    },
+    "UserFile": {
+      "title": "UserFile",
+      "description": "Metadata for user-uploaded files stored in Firebase Storage",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 255 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "size": { "type": "number" },
+        "type": { "type": "string", "maxLength": 128 },
+        "uploadedAt": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["name", "storagePath", "size", "type", "uploadedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Maps a user to an organization with a tenant role and status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 256 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "role": {
+          "type": "string",
+          "enum": ["system_admin", "owner", "manager", "supervisor", "cashier", "waiter", "kitchen", "viewer"]
+        },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_APPROVAL", "REJECTED", "SUSPENDED", "DISABLED"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "organizationId", "role", "status"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Tenant restaurant organization profile and settings",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 150 },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "CANCELLED"] },
+        "plan": { "type": "string", "enum": ["BASIC", "PRO", "ENTERPRISE"] },
+        "contactEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "billingProviderId": { "type": "string", "maxLength": 128 },
+        "settings": { "type": "object" },
+        "trialEndsAt": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["name", "status", "createdBy"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Organization-scoped staff member record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "firstName": { "type": "string", "maxLength": 100 },
+        "lastName": { "type": "string", "maxLength": 100 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "staffCode": { "type": "string", "maxLength": 64 },
+        "role": {
+          "type": "string",
+          "enum": ["system_admin", "owner", "manager", "supervisor", "cashier", "waiter", "kitchen", "viewer"]
+        },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "PENDING_APPROVAL", "SUSPENDED", "REJECTED"] },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 512 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "email", "role", "status", "organizationId"]
+    },
+    "TenantDocument": {
+      "title": "TenantDocument",
+      "description": "Organization-scoped operational record (menu, inventory, orders, procurement, audit logs)",
+      "type": "object",
+      "properties": {
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["organizationId", "createdAt", "updatedAt"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Staff attendance check-in/check-out and cash drawer session record",
+      "type": "object",
+      "properties": {
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 150 },
+        "staffCode": { "type": "string", "maxLength": 64 },
+        "role": {
+          "type": "string",
+          "enum": ["system_admin", "owner", "manager", "supervisor", "cashier", "waiter", "kitchen", "viewer"]
+        },
+        "stationName": { "type": "string", "maxLength": 100 },
+        "drawerEnabled": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "ON_BREAK", "COMPLETED", "FORCE_CLOSED"]
+        },
+        "checkInAt": { "type": "number" },
+        "checkOutAt": { "type": "number" },
+        "totalBreakMs": { "type": "number" },
+        "openingFloat": { "type": "number" },
+        "cashSalesTotal": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "closingCash": { "type": "number" },
+        "cashVariance": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["organizationId", "staffId", "staffName", "role", "status", "checkInAt", "totalBreakMs", "openingFloat"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Global user account profile and role metadata"
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/UserFile" },
+      "description": "User-owned uploaded file metadata"
+    },
+    "/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "User-to-organization membership links keyed by {orgId}_{uid}"
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Tenant organization root documents"
+    },
+    "/organizations/{orgId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff personnel directory and active RBAC status per organization"
+    },
+    "/organizations/{orgId}/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Restaurant menu items"
+    },
+    "/organizations/{orgId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Menu item categories"
+    },
+    "/organizations/{orgId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Inventory ingredients and stock levels"
+    },
+    "/organizations/{orgId}/inventory/{itemId}/stockAdjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Transactional stock adjustment ledger entries"
+    },
+    "/organizations/{orgId}/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Floor plan tables"
+    },
+    "/organizations/{orgId}/reservations/{reservationId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Table reservations"
+    },
+    "/organizations/{orgId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Organization customer records"
+    },
+    "/organizations/{orgId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "POS and KDS orders"
+    },
+    "/organizations/{orgId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Order payment transactions"
+    },
+    "/organizations/{orgId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Append-only staff activity audit trail"
+    },
+    "/organizations/{orgId}/roleDefinitions/{roleId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Organization RBAC role definitions and permission matrices"
+    },
+    "/organizations/{orgId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Operational staff tasks and assignments"
+    },
+    "/organizations/{orgId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Staff shift check-in/check-out attendance and cash drawer sessions"
+    },
+    "/organizations/{orgId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Organization billing subscription records"
+    },
+    "/organizations/{orgId}/recipes/{recipeId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Versioned menu item recipes"
+    },
+    "/organizations/{orgId}/recipeMappings/{mappingId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Active menu item to recipe mappings"
+    },
+    "/organizations/{orgId}/inventoryPostings/{postingId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Order-to-inventory consumption postings"
+    },
+    "/organizations/{orgId}/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Supplier purchase orders"
+    },
+    "/organizations/{orgId}/inventoryReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Goods received notes"
+    },
+    "/organizations/{orgId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Supplier directory"
+    },
+    "/organizations/{orgId}/supplierPerformance/{perfId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Supplier performance metrics"
+    },
+    "/organizations/{orgId}/purchaseOrderApprovals/{approvalId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Purchase order approval records"
+    },
+    "/organizations/{orgId}/supplierInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Supplier invoices"
+    },
+    "/organizations/{orgId}/invoiceMatchResults/{matchId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Three-way invoice match results"
+    },
+    "/organizations/{orgId}/supplierPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Disbursed supplier payments"
+    }
+  }
+}

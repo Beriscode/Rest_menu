@@ -1,5 +1,6 @@
 
-import React, { useState, useEffect, useMemo, Suspense, useCallback } from 'react';
+import React, { useState, useMemo, Suspense, useCallback, useEffect, useRef } from 'react';
+import { ROLE_PERMISSIONS } from './shared/permissions';
 import { 
   Role, 
   Order, 
@@ -7,745 +8,3322 @@ import {
   MenuItem, 
   MenuCategory, 
   CartItem,
-  MenuItemOption,
-  Ingredient,
   PaymentStatus,
-  PaymentMethod,
-  Review,
+  AuditLog,
+  ActionOutcome,
+  EntityType,
+  UserStatus,
+  UserProfile,
+  Permission,
+  RoleDefinition,
   Table,
+  SystemConfig,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  STAFF_ROLES,
+  MenuItemStatus,
   TableStatus,
-  Notification
-} from './types.ts';
+  Ingredient,
+  ShiftRecord,
+  ShiftStatus,
+  CashDrawerAdjustment,
+  OrganizationProfile,
+  OrganizationStatus,
+  SubscriptionRecord
+} from './types';
+import { doc as firestoreDoc, onSnapshot as firestoreOnSnapshot } from 'firebase/firestore';
+import { db as firestoreDb } from './lib/firebase';
+import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
+import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from './lib/hostingCapabilities';
+import { verifyChapaPayment, verifySubscriptionPayment } from './services/paymentService';
 import { 
   INITIAL_CATEGORIES, 
   INITIAL_MENU, 
-  INITIAL_INGREDIENTS,
   INITIAL_TABLES,
-  MOCK_ORDERS,
-  RESTAURANT_NAME 
-} from './constants.ts';
-import { parseVoiceOrder, digitizeMenuFromImage } from './services/geminiService.ts';
-import { Sidebar } from './components/Sidebar.tsx';
+  INITIAL_INGREDIENTS,
+  // Added RESTAURANT_NAME to imports
+  RESTAURANT_NAME
+} from './constants';
+import { useAuth } from './contexts/AuthContext';
+import { useRole } from './hooks/useRole';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Sidebar } from './components/Sidebar';
+import { ProtectedRoute } from './components/ProtectedRoute';
+import { InitializationBlocker } from './components/InitializationBlocker';
+import { LoginScreen } from './components/LoginScreen';
+import { logoutUser } from './utils/auth';
+import { db } from './services/databaseService';
+import { canManageSystem } from './roleUtils';
+import { firestore } from './services/firestoreService';
+import { auth, functions } from './lib/firebase';
+import { httpsCallable } from 'firebase/functions';
+import { captureOrderItemSnapshot } from './services/orderSnapshotService';
+import { InventoryPostingEngine } from './services/inventoryPostingEngine';
 import { 
-    PaymentModal, 
-    ConfirmationModal, 
     ClearCartConfirmationModal,
-    MenuReviewModal, 
     AssistantModal, 
-    CustomerHistoryModal, 
     OptionSelectionModal,
-    MenuItemEditModal,
+    TableSelectionModal,
     ReceiptModal,
-    OrderSummaryModal,
-    TableSelectionModal
-} from './components/Modals.tsx';
+    CustomerHistoryModal,
+    LogoutConfirmationModal,
+    ChapaCheckoutModal,
+    ChapaPaymentCompletionPayload
+} from './components/Modals';
+import { QRScannerModal } from './components/QRScannerModal';
+import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawerModal';
 
-const AuthView = React.lazy(() => import('./views/AuthView.tsx'));
-const POSView = React.lazy(() => import('./views/POSView.tsx'));
-const KDSView = React.lazy(() => import('./views/KDSView.tsx'));
-const AdminView = React.lazy(() => import('./views/AdminView.tsx'));
+const POSView = React.lazy(() => import('./views/POSView'));
+const KDSView = React.lazy(() => import('./views/KDSView'));
+const AdminView = React.lazy(() => import('./views/AdminView'));
+const ProfileView = React.lazy(() => import('./views/ProfileView').then(module => ({ default: module.ProfileView })));
+const MapOverlayView = React.lazy(() => import('./views/MapOverlayView').then(m => ({ default: m.MapOverlayView })));
 
-interface UserProfile {
-    name: string;
-    phone: string;
-    staffCode?: string;
-    role: Role;
-    guestAvatar?: string;
-    guestColor?: string;
-}
+const POS_ACCESS: Role[] = ['waiter', 'cashier', 'manager', 'supervisor', 'owner', 'system_admin'];
+const KDS_ACCESS: Role[] = ['kitchen', 'manager', 'supervisor', 'owner', 'system_admin'];
+const ADMIN_ACCESS: Role[] = ['manager', 'owner', 'system_admin'];
+const STAFF_VIEW_ACCESS: Role[] = ['waiter', 'cashier', 'kitchen', 'viewer', 'supervisor', 'manager', 'owner', 'system_admin'];
 
-const LoadingFallback = () => (
-    <div className="flex items-center justify-center h-screen bg-gray-50">
-        <div className="text-center animate-pulse">
-            <div className="w-16 h-16 bg-brand-600 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-glow">
-                <i className="fas fa-bolt-lightning text-white text-2xl"></i>
-            </div>
-            <p className="text-slate-900 font-black uppercase tracking-widest text-xs">Synchronizing Core...</p>
-        </div>
-    </div>
-);
+const SECTION_PERMISSION_MAP: Record<string, Permission> = {
+  POS: Permission.VIEW_POS,
+  KDS: Permission.VIEW_KDS,
+  CUSTOMER: Permission.VIEW_CUSTOMER_MENU,
+  ADMIN_FLOOR: Permission.VIEW_FLOOR_PLAN,
+  ADMIN_RESERVATIONS: Permission.VIEW_RESERVATIONS,
+  ADMIN_TASKS: Permission.VIEW_TASKS,
+  ADMIN_SALES: Permission.VIEW_SALES_REPORTS,
+  ADMIN_INVENTORY: Permission.VIEW_INVENTORY,
+  ADMIN_MENU: Permission.VIEW_MENU_CATALOGUE,
+  ADMIN_STAFF: Permission.MANAGE_PERSONNEL,
+  ADMIN_APPROVALS: Permission.MANAGE_PERSONNEL,
+  ADMIN_ROLES: Permission.MANAGE_ROLES,
+  ADMIN_AUDIT: Permission.VIEW_AUDIT_TRAIL,
+  ADMIN_BILLING: Permission.MANAGE_BILLING,
+  MAP_OVERLAY: Permission.VIEW_FLOOR_PLAN,
+};
 
-const ConnectivityBanner = ({ isOffline, syncCount }: { isOffline: boolean, syncCount: number }) => {
-  if (!isOffline && syncCount === 0) return null;
+const getDefaultViewForRole = (role?: Role | null): string => {
+  switch (role) {
+    case 'guest':
+      return 'CUSTOMER';
+    case 'kitchen':
+      return 'KDS';
+    case 'viewer':
+      return 'CUSTOMER';
+    case 'manager':
+    case 'owner':
+    case 'system_admin':
+      return 'ADMIN_SALES';
+    case 'waiter':
+    case 'cashier':
+    case 'supervisor':
+    default:
+      return 'POS';
+  }
+};
 
-  return (
-    <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-[500] px-6 py-3 rounded-full shadow-2xl flex items-center gap-4 border transition-all duration-500 animate-in slide-in-from-top-4 ${
-      isOffline ? 'bg-rose-600 border-rose-500 text-white' : 'bg-brand-600 border-brand-500 text-white'
-    }`}>
-      <i className={`fas ${isOffline ? 'fa-wifi-slash' : 'fa-tower-broadcast'} animate-pulse`}></i>
-      <span className="text-[10px] font-black uppercase tracking-widest">
-        {isOffline ? 'Offline Mode Active' : `Syncing ${syncCount} Signals...`}
-      </span>
-    </div>
-  );
+const DEFAULT_ROLES: RoleDefinition[] = [
+  { id: 'system_admin', name: 'System Administrator', isSystem: true, permissions: [...ROLE_PERMISSIONS.system_admin] as Permission[] },
+  { id: 'owner', name: 'Restaurant Owner', isSystem: true, permissions: [...ROLE_PERMISSIONS.owner] as Permission[] },
+  { id: 'manager', name: 'Manager', isSystem: true, permissions: [...ROLE_PERMISSIONS.manager] as Permission[] },
+  { id: 'supervisor', name: 'Supervisor', isSystem: true, permissions: [...ROLE_PERMISSIONS.supervisor] as Permission[] },
+  { id: 'waiter', name: 'Service Staff', isSystem: true, permissions: [...ROLE_PERMISSIONS.waiter] as Permission[] },
+  { id: 'cashier', name: 'Cashier', isSystem: true, permissions: [...ROLE_PERMISSIONS.cashier] as Permission[] },
+  { id: 'kitchen', name: 'Kitchen Staff', isSystem: true, permissions: [...ROLE_PERMISSIONS.kitchen] as Permission[] },
+  { id: 'viewer', name: 'Viewer', isSystem: true, permissions: [...ROLE_PERMISSIONS.viewer] as Permission[] },
+  { id: 'guest', name: 'Guest Client', isSystem: true, permissions: [...ROLE_PERMISSIONS.guest] as Permission[] }
+];
+
+const CART_STORAGE_KEY = 'irsw_active_cart';
+const PREFS_VIEW_KEY = 'irsw_active_view';
+const PREFS_SIDEBAR_KEY = 'irsw_sidebar_collapsed';
+const PREFS_THEME_KEY = 'irsw_theme';
+const GUEST_ORDERS_STORAGE_PREFIX = 'irsw_guest_orders_';
+const SESSION_SHIFTS_PREFIX = 'irsw_staff_shifts_';
+
+const loadSessionShifts = (orgId?: string | null, uid?: string | null): ShiftRecord[] => {
+  if (!orgId || !uid || typeof window === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_SHIFTS_PREFIX}${orgId}_${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveSessionShifts = (orgId: string | undefined | null, uid: string | undefined | null, records: ShiftRecord[]): void => {
+  if (!orgId || !uid || typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(`${SESSION_SHIFTS_PREFIX}${orgId}_${uid}`, JSON.stringify(records.slice(0, 60)));
+  } catch {}
+};
+
+const mapShiftDoc = (doc: any): ShiftRecord => {
+  const openingFloat = Number(doc.openingFloat || 0);
+  const cashSalesTotal = Number(doc.cashSalesTotal || 0);
+  const adjustments: CashDrawerAdjustment[] = Array.isArray(doc.adjustments) ? doc.adjustments : [];
+  const expectedCash =
+    typeof doc.expectedCash === 'number'
+      ? doc.expectedCash
+      : Math.max(0, openingFloat + cashSalesTotal + computeNetAdjustments(adjustments));
+  return {
+    id: doc.id,
+    organizationId: doc.organizationId,
+    staffId: doc.staffId,
+    staffName: doc.staffName || 'Staff Member',
+    staffCode: doc.staffCode,
+    role: (doc.role as Role) || 'waiter',
+    stationName: doc.stationName || 'Main Terminal',
+    drawerEnabled: Boolean(doc.drawerEnabled),
+    status: (doc.status as ShiftStatus) || ShiftStatus.ACTIVE,
+    checkInAt: Number(doc.checkInAt || doc.createdAt || Date.now()),
+    checkOutAt: typeof doc.checkOutAt === 'number' ? doc.checkOutAt : undefined,
+    breakStartedAt: doc.breakStartedAt ?? null,
+    totalBreakMs: Number(doc.totalBreakMs || 0),
+    openingFloat,
+    cashSalesTotal,
+    adjustments,
+    expectedCash,
+    closingCash: typeof doc.closingCash === 'number' ? doc.closingCash : undefined,
+    cashVariance: typeof doc.cashVariance === 'number' ? doc.cashVariance : undefined,
+    notes: doc.notes,
+    closedBy: doc.closedBy,
+    closedByName: doc.closedByName
+  };
+};
+
+const loadGuestSessionOrders = (uid?: string | null): Order[] => {
+  if (!uid || typeof window === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(`${GUEST_ORDERS_STORAGE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveGuestSessionOrders = (uid: string | undefined | null, orders: Order[]): void => {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(`${GUEST_ORDERS_STORAGE_PREFIX}${uid}`, JSON.stringify(orders.slice(0, 50)));
+  } catch {}
 };
 
 const App = () => {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [activeView, setActiveView] = useState<string>('POS');
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [syncCount, setSyncCount] = useState(0);
+  const { user, updateUser: setUser, loading: isAuthLoading, authError, guestNotice, clearGuestNotice, retryInit, bootstrapSystemAdmin, logout: authLogout } = useAuth();
   
-  const [menu, setMenu] = useState<MenuItem[]>(INITIAL_MENU);
-  const [ingredients, setIngredients] = useState<Ingredient[]>(INITIAL_INGREDIENTS);
-  const [reviews, setReviews] = useState<Review[]>([]);
+  const pendingDeepLinkRef = useRef<{ item: string | null; table: string | null; category: string | null }>(
+    (() => {
+      try {
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          return {
+            item: params.get('item'),
+            table: params.get('table'),
+            category: params.get('category'),
+          };
+        }
+      } catch (e) {}
+      return { item: null, table: null, category: null };
+    })()
+  );
+  const [deepLinkCategoryParam, setDeepLinkCategoryParam] = useState<string | null>(() => pendingDeepLinkRef.current.category);
+
+  const [activeView, setActiveView] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.has('item') || urlParams.has('category') || urlParams.has('table') || urlParams.get('view') === 'CUSTOMER') {
+          return 'CUSTOMER';
+        }
+      }
+      return localStorage.getItem(PREFS_VIEW_KEY) || 'LANDING';
+    }
+    catch { return 'LANDING'; }
+  });
+  const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [categories, setCategories] = useState<MenuCategory[]>([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [inventoryLoading, setInventoryLoading] = useState(true);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [activeOrders, setActiveOrders] = useState<Order[]>([]);
+  const [historicalOrders, setHistoricalOrders] = useState<Order[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   
-  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => {
-    try {
-      const saved = localStorage.getItem('irsw_favorites');
-      return saved ? new Set(JSON.parse(saved)) : new Set();
-    } catch(e: unknown) {
-      return new Set();
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('irsw_favorites', JSON.stringify(Array.from(favoriteIds)));
-  }, [favoriteIds]);
-
-  const handleToggleFavorite = useCallback((id: string) => {
-    setFavoriteIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const [tables, setTables] = useState<Table[]>(() => {
-    try {
-      const saved = localStorage.getItem('irsw_tables');
-      return saved ? JSON.parse(saved) : INITIAL_TABLES;
-    } catch(e: unknown) {
-      return INITIAL_TABLES;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('irsw_tables', JSON.stringify(tables));
-  }, [tables]);
-
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
-        const savedCart = localStorage.getItem('irsw_cart');
-        return savedCart ? JSON.parse(savedCart) : [];
-    } catch (e: unknown) {
-        return [];
+      const savedCart = localStorage.getItem(CART_STORAGE_KEY);
+      return savedCart ? JSON.parse(savedCart) : [];
+    } catch (err) {
+      console.error("[IRSW Core] Cart restoration failed:", err);
+      return [];
     }
   });
 
-  const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+  const [tables, setTables] = useState<Table[]>([]);
+  const [tablesLoading, setTablesLoading] = useState(true);
+  const [tablesError, setTablesError] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [roleDefinitions, setRoleDefinitions] = useState<RoleDefinition[]>(DEFAULT_ROLES);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [securityError, setSecurityError] = useState<string | null>(null);
+  const [systemConfig, setSystemConfig] = useState<SystemConfig | null>(null);
+  const [staffList, setStaffList] = useState<UserProfile[]>([]);
+  const [staffLoading, setStaffLoading] = useState(true);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [shifts, setShifts] = useState<ShiftRecord[]>([]);
+  const [orgProfile, setOrgProfile] = useState<OrganizationProfile | null>(null);
+  const [subscriptionRecords, setSubscriptionRecords] = useState<SubscriptionRecord[]>([]);
+  const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
+  const [networkLatency, setNetworkLatency] = useState(24);
+  const [bootstrapOrgName, setBootstrapOrgName] = useState('IRSW Main Branch');
+  const [isBootstrappingAdmin, setIsBootstrappingAdmin] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const auditWriteBlockedRef = useRef(false);
+  const shiftWriteBlockedRef = useRef(false);
 
-  const [orders, setOrders] = useState<Order[]>(() => {
-    try {
-      const saved = localStorage.getItem('irsw_orders');
-      return saved ? JSON.parse(saved) : MOCK_ORDERS;
-    } catch(e: unknown) {
-      return MOCK_ORDERS;
+  useEffect(() => {
+    auditWriteBlockedRef.current = false;
+    shiftWriteBlockedRef.current = false;
+  }, [user?.uid, user?.organizationId]);
+
+  const activeUserShift = useMemo(() => {
+    if (!user?.uid || user.role === 'guest') return null;
+    return (
+      shifts.find(
+        s =>
+          s.staffId === user.uid &&
+          (s.status === ShiftStatus.ACTIVE || s.status === ShiftStatus.ON_BREAK)
+      ) || null
+    );
+  }, [shifts, user?.uid, user?.role]);
+
+  const logAction = useCallback((action: string, entityType: EntityType, entityId: string, outcome: ActionOutcome, notes?: string) => {
+    const newLog: AuditLog = {
+      id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+      timestamp: Date.now(),
+      userRole: user?.role || 'guest',
+      userIdentifier: user?.name || 'Anonymous',
+      action,
+      targetEntityType: entityType,
+      targetEntityId: entityId,
+      outcome,
+      notes
+    };
+    setAuditLogs(prev => [newLog, ...prev].slice(0, 200));
+
+    if (user?.organizationId && user?.uid && user.role !== 'guest' && auth?.currentUser && !auditWriteBlockedRef.current) {
+      firestore.auditLogs.create(
+        user.organizationId,
+        {
+          action,
+          entityType,
+          entityId: entityId || 'N/A',
+          timestamp: newLog.timestamp,
+          userRole: String(newLog.userRole),
+          userIdentifier: newLog.userIdentifier,
+          targetEntityType: entityType,
+          targetEntityId: entityId || 'N/A',
+          outcome: outcome === ActionOutcome.SUCCESS ? 'SUCCESS' : 'FAILURE',
+          notes: notes || ''
+        },
+        user.uid,
+        { silentOnPermissionDenied: true }
+      ).catch(err => {
+        if ((err as any)?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
+          auditWriteBlockedRef.current = true;
+        }
+        console.warn('[Audit] Firestore audit log write skipped:', err?.message || err);
+      });
     }
+  }, [user]);
+
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem(PREFS_SIDEBAR_KEY) === 'true'; }
+    catch { return false; }
+  });
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try { return (localStorage.getItem(PREFS_THEME_KEY) as 'light' | 'dark') || 'light'; }
+    catch { return 'light'; }
   });
 
-  useEffect(() => {
-    const handleSWMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'SYNC_ORDERS') {
-        const syncedOrders = event.data.orders as Order[];
-        setSyncCount(syncedOrders.length);
-        
-        setOrders(prev => {
-          const existingIds = new Set(prev.map(o => o.id));
-          const newUniqueOrders = syncedOrders.filter(o => !existingIds.has(o.id));
-          return [...newUniqueOrders, ...prev];
-        });
-
-        setTimeout(() => {
-          setSyncCount(0);
-        }, 3000);
-      }
-    };
-
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', handleSWMessage);
-    }
-    return () => {
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.removeEventListener('message', handleSWMessage);
-      }
-    };
-  }, []);
+  const [initTimeout, setInitTimeout] = useState(false);
 
   useEffect(() => {
-    const handleOnline = () => {
-      setIsOffline(false);
-      if (navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'CHECK_SYNC' });
-      }
-    };
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+    const timer = setTimeout(() => {
+      if (!systemConfig) setInitTimeout(true);
+    }, 20000);
+    return () => clearTimeout(timer);
+  }, [systemConfig]);
 
+  // Persistence Effects
   useEffect(() => {
-    localStorage.setItem('irsw_cart', JSON.stringify(cart));
+    try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart)); } catch (e) {}
   }, [cart]);
 
   useEffect(() => {
-    localStorage.setItem('irsw_orders', JSON.stringify(orders));
-  }, [orders]);
-
-  const [userLocation, setUserLocation] = useState<{lat: number, lng: number} | undefined>(undefined);
-  
-  const [selectedItemForOptions, setSelectedItemForOptions] = useState<MenuItem | null>(null);
-  const [isOptionModalOpen, setIsOptionModalOpen] = useState(false);
-  const [isClearCartModalOpen, setIsClearCartModalOpen] = useState(false);
-  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
-  const [isTableModalOpen, setIsTableModalOpen] = useState(false);
-  
-  const [isVoiceListening, setIsVoiceListening] = useState(false);
-  const [isMenuScanning, setIsMenuScanning] = useState(false);
-  const [scannedItems, setScannedItems] = useState<MenuItem[]>([]);
-  const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
-
-  const [isOrderSummaryOpen, setIsOrderSummaryOpen] = useState(false);
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [lastCompletedOrder, setLastCompletedOrder] = useState<Order | null>(null);
-  const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-
-  const sidebarBadges = useMemo(() => ({
-    lowStock: ingredients.filter(ing => ing.stock < 10).length,
-    pendingApprovals: orders.filter(o => o.status === OrderStatus.AWAITING_APPROVAL).length,
-    occupiedTables: tables.filter(t => t.status === TableStatus.OCCUPIED).length,
-    feedbackCount: reviews.length
-  }), [ingredients, orders, tables, reviews]);
+    try { localStorage.setItem(PREFS_VIEW_KEY, activeView); } catch (e) {}
+  }, [activeView]);
 
   useEffect(() => {
-    if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-            (pos) => setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-            (err) => console.log("Location Denied", err),
-            { timeout: 10000, maximumAge: 60000 }
-        );
+    try { localStorage.setItem(PREFS_SIDEBAR_KEY, String(isSidebarCollapsed)); } catch (e) {}
+  }, [isSidebarCollapsed]);
+
+  useEffect(() => {
+    try { localStorage.setItem(PREFS_THEME_KEY, theme); } catch (e) {}
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
     }
-  }, []);
+  }, [theme]);
 
-  const handleLogin = useCallback((profile: UserProfile) => {
-      setUser(profile);
-      if (profile.role === Role.KITCHEN) setActiveView('KDS');
-      else if (profile.role === Role.ADMIN) setActiveView('ADMIN_SALES');
-      else if (profile.role === Role.CUSTOMER) setActiveView('CUSTOMER');
-      else setActiveView('POS');
-  }, []);
-
-  const handleLogout = useCallback(() => setUser(null), []);
-
-  const handleChangeView = useCallback((view: string) => {
-    setActiveView(view);
-    setIsMobileSidebarOpen(false);
-    if (view === 'KDS' || view.startsWith('ADMIN')) {
-      setIsSidebarCollapsed(true);
-    }
-  }, []);
-
-  const handleMenuClick = useCallback((item: MenuItem) => {
-    if (!item.available) return; 
-    setSelectedItemForOptions(item);
-    setIsOptionModalOpen(true);
-  }, []);
-
-  const handleToggleAvailability = useCallback((itemId: string) => {
-    setMenu(prev => prev.map(item => 
-        item.id === itemId ? { ...item, available: !item.available } : item
-    ));
-  }, []);
-
-  const handleUpdateMenuItem = useCallback((updatedItem: MenuItem) => {
-      setMenu(prev => {
-          const exists = prev.find(i => i.id === updatedItem.id);
-          if (exists) return prev.map(item => item.id === updatedItem.id ? updatedItem : item);
-          return [...prev, updatedItem];
+  // Simulated Network Pulse
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setNetworkLatency(prev => {
+        const delta = Math.floor(Math.random() * 5) - 2;
+        return Math.max(12, Math.min(60, prev + delta));
       });
+    }, 4000);
+    return () => clearInterval(interval);
   }, []);
 
-  const handleUpdateMenuItemPrice = useCallback((itemId: string, newPrice: number) => {
-      setMenu(prev => prev.map(item => 
-          item.id === itemId ? { ...item, price: Math.max(0, newPrice) } : item
-      ));
-  }, []);
-  
-  const handleUpdateIngredientStock = useCallback((id: string, newStock: number) => {
-      setIngredients(prev => prev.map(ing => 
-          ing.id === id ? { ...ing, stock: Math.max(0, newStock) } : ing
-      ));
-  }, []);
-  
-  const handleAddIngredient = useCallback((item: Omit<Ingredient, 'id'>) => {
-      const newId = `ing_${Date.now()}`;
-      setIngredients(prev => [...prev, { ...item, id: newId }]);
-  }, []);
+  const badges = useMemo(() => ({
+    lowStock: ingredients.filter(i => i.stock < 10).length,
+    pendingApprovals: activeOrders.filter(o => o.status === OrderStatus.AWAITING_APPROVAL).length,
+    pendingPayments: activeOrders.filter(o => o.paymentStatus === PaymentStatus.SUBMITTED).length,
+    readyToServe: activeOrders.filter(o => o.status === OrderStatus.READY).length,
+    occupiedTables: tables.filter(t => t.status === TableStatus.OCCUPIED).length,
+    feedbackCount: 0,
+    pendingReservations: 0,
+    pendingStaff: staffList.filter(s => s.status === UserStatus.PENDING_APPROVAL).length,
+    activeTasks: tasks.filter(t => t.status !== TaskStatus.COMPLETED).length,
+  }), [activeOrders, tables, staffList, tasks, ingredients]);
 
-  const handleAddToCart = useCallback((
-      item: MenuItem | CartItem, 
-      options: MenuItemOption[] = [], 
-      initialQuantity: number = 1,
-      notes: string = ''
-  ) => {
-    const selectedOptions = options;
-    const effectivePrice = item.price + selectedOptions.reduce((acc, opt) => acc + opt.priceModifier, 0);
-
-    setCart(prev => {
-      const existing = prev.find(i => 
-        i.id === item.id && 
-        i.selectedOptions.length === selectedOptions.length &&
-        i.selectedOptions.every(opt => selectedOptions.some(so => so.name === opt.name)) &&
-        (i.notes || '') === notes
-      );
-      
-      if (existing) {
-        return prev.map(i => i.cartId === existing.cartId ? { ...i, quantity: i.quantity + initialQuantity } : i);
-      }
-      
-      return [...prev, { 
-        ...item, 
-        cartId: Math.random().toString(36), 
-        quantity: initialQuantity, 
-        selectedOptions: selectedOptions,
-        price: effectivePrice,
-        notes: notes,
-        groupId: 'default',
-        groupName: 'Order 1'
-      }];
-    });
-  }, []);
-
-  const handleConfirmOptions = useCallback((item: MenuItem, options: MenuItemOption[], quantity: number, notes: string) => {
-    handleAddToCart(item, options, quantity, notes);
-    setIsOptionModalOpen(false);
-    setSelectedItemForOptions(null);
-  }, [handleAddToCart]);
-
-  const handleRemoveFromCart = useCallback((cartId: string, decrement: boolean) => {
-    setCart(prev => {
-        if (!decrement) return prev.filter(i => i.cartId !== cartId);
-        return prev.map(i => {
-            if (i.cartId === cartId) return i.quantity > 1 ? { ...i, quantity: i.quantity - 1 } : i;
-            return i;
+  useEffect(() => {
+    if (user && canManageSystem(user.role)) {
+      db.getSystemConfig(user.role)
+        .then(setSystemConfig)
+        .catch(() => {
+          setSystemConfig({ initialized: true, initializedAt: Date.now(), version: 'v5.3.0', lastMaintenance: Date.now() });
         });
-    });
-  }, []);
-
-  const handleUpdateCartQuantity = useCallback((cartId: string, quantity: number) => {
-    setCart(prev => {
-      if (quantity <= 0) return prev.filter(i => i.cartId !== cartId);
-      return prev.map(i => i.cartId === cartId ? { ...i, quantity } : i);
-    });
-  }, []);
-
-  const handleUpdateCartItemGroup = useCallback((cartId: string, groupId: string, groupName: string) => {
-    setCart(prev => prev.map(i => i.cartId === cartId ? { ...i, groupId, groupName } : i));
-  }, []);
-  
-  const handleClearCartRequest = useCallback(() => {
-    if (cart.length > 0) setIsClearCartModalOpen(true);
-  }, [cart.length]);
-
-  const handleConfirmClearCart = useCallback(() => {
-    setCart([]);
-    setSelectedTableId(null);
-    setIsClearCartModalOpen(false);
-  }, []);
-
-  const createOrder = useCallback((paymentStatus: PaymentStatus, paymentMethod?: PaymentMethod, customerPhone?: string): Order[] => {
-        const groups = Array.from(new Set(cart.map(i => i.groupId || 'default')));
-        const currentTable = tables.find(t => t.id === selectedTableId);
-        const isGuest = user?.role === Role.CUSTOMER;
-        
-        const newOrders: Order[] = groups.map(groupId => {
-            const groupItems = cart.filter(i => (i.groupId || 'default') === groupId);
-            const groupName = groupItems[0]?.groupName || 'Order';
-            
-            return {
-                id: `ord_${Date.now()}_${groupId}`,
-                tableId: currentTable?.number || groupName,
-                items: groupItems,
-                status: isGuest ? OrderStatus.AWAITING_APPROVAL : (paymentStatus === PaymentStatus.PAID ? OrderStatus.PENDING : OrderStatus.AWAITING_APPROVAL),
-                paymentStatus: paymentStatus,
-                total: groupItems.reduce((a, b) => a + (b.price * b.quantity), 0),
-                timestamp: Date.now(),
-                createdBy: user?.role || Role.WAITER,
-                customerName: isGuest ? user?.name : undefined,
-                customerPhone: customerPhone,
-                guestAvatar: user?.guestAvatar,
-                guestColor: user?.guestColor,
-                paymentMethod: paymentMethod
-            };
-        });
-
-        newOrders.forEach(order => {
-          fetch('/api/sync-order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(order)
-          }).then(res => res.json()).then(data => {
-            if (!data.offline) {
-              setOrders(prev => [order, ...prev]);
-            }
-          }).catch((e: unknown) => {
-            // Background sync via Service Worker handles this
-            console.debug('Order buffered for background sync:', e instanceof Error ? e.message : 'Uplink down');
-          });
-        });
-
-        setCart([]);
-        setSelectedTableId(null);
-        return newOrders;
-  }, [cart, user, tables, selectedTableId]);
-
-  const handleSubmitOrder = useCallback(() => {
-      if (!selectedTableId && user?.role !== Role.CUSTOMER) {
-          setIsTableModalOpen(true);
-          return;
-      }
-      createOrder(PaymentStatus.PENDING, undefined);
-  }, [createOrder, selectedTableId, user]);
-
-  const handlePayment = useCallback(async (method: PaymentMethod, phone?: string) => {
-      const newOrders = createOrder(PaymentStatus.PAID, method, phone);
-      if (newOrders.length > 0) {
-          setLastCompletedOrder(newOrders[0]); 
-          setIsReceiptModalOpen(true);
-      }
-  }, [createOrder]);
-
-  const handleUpdateOrderStatus = useCallback((id: string, status: OrderStatus) => {
-      setOrders(prev => prev.map(o => o.id === id ? { ...o, status } : o));
-  }, []);
-
-  const handleApproveGuestOrder = useCallback((order: Order) => {
-    handleUpdateOrderStatus(order.id, OrderStatus.PENDING);
-  }, [handleUpdateOrderStatus]);
-
-  const handleRejectGuestOrder = useCallback((order: Order) => {
-    handleUpdateOrderStatus(order.id, OrderStatus.CANCELLED);
-  }, [handleUpdateOrderStatus]);
-
-  const handleAddReview = useCallback((review: Omit<Review, 'id' | 'timestamp' | 'customerName'>) => {
-    const newReview: Review = {
-        ...review,
-        id: `rev_${Date.now()}`,
-        timestamp: Date.now(),
-        customerName: user?.name || 'Anonymous'
-    };
-    setReviews(prev => [newReview, ...prev]);
+    } else {
+      setSystemConfig({ initialized: true, initializedAt: Date.now(), version: 'v5.3.0', lastMaintenance: Date.now() });
+    }
   }, [user]);
 
-  const handleVoiceOrder = useCallback(() => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-        alert("Audio processing not supported in this environment.");
-        return;
+  useEffect(() => {
+    if (!user || !user.uid || !user.organizationId) {
+      setCategories([]);
+      setCategoriesError('Organization not assigned');
+      setCategoriesLoading(false);
+      return;
     }
-    setIsVoiceListening(true);
-    // @ts-ignore
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'en-US';
-    recognition.onresult = async (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setIsVoiceListening(false);
-        const result = await parseVoiceOrder(transcript, menu);
-        if (result.items?.length > 0) {
-            result.items.forEach((parsedItem: any) => {
-                const menuItem = menu.find(m => m.id === parsedItem.id);
-                if (menuItem?.available) handleAddToCart(menuItem, [], parsedItem.quantity, parsedItem.notes);
-            });
-        }
-    };
-    recognition.onerror = () => setIsVoiceListening(false);
-    recognition.start();
-  }, [menu, handleAddToCart]);
 
-  const handleMenuScan = useCallback(async (base64: string, availableCategories: MenuCategory[]) => {
-      setIsMenuScanning(true);
-      const newItems = await digitizeMenuFromImage(base64, availableCategories);
-      setIsMenuScanning(false);
-      if (newItems.length > 0) {
-          const formattedItems: MenuItem[] = newItems.map((i, idx) => ({
-              ...i,
-              id: `scanned_${Date.now()}_${idx}`,
-              available: true,
-              categoryId: i.categoryId || availableCategories[0].id, 
-              options: [],
-              image: 'https://picsum.photos/200/200'
-          })) as MenuItem[];
-          setScannedItems(formattedItems);
-          setIsReviewModalOpen(true);
+    // Unauthenticated QR guests browse the bundled catalog safely without triggering permission-denied errors on staff/org listeners
+    if (user.role === 'guest' && !auth?.currentUser) {
+      setCategories(INITIAL_CATEGORIES);
+      setCategoriesError(null);
+      setCategoriesLoading(false);
+      setTables(INITIAL_TABLES);
+      setTablesError(null);
+      setTablesLoading(false);
+      setMenu(INITIAL_MENU);
+      setMenuError(null);
+      setMenuLoading(false);
+      setIngredients([]);
+      setInventoryError(null);
+      setInventoryLoading(false);
+      setActiveOrders([]);
+      setOrdersError(null);
+      setOrdersLoading(false);
+      setStaffList([]);
+      setStaffError(null);
+      setStaffLoading(false);
+      setAuditLogs([]);
+      setTasks([]);
+      setRoleDefinitions(DEFAULT_ROLES);
+      setShifts([]);
+      setOrgProfile(null);
+      setSubscriptionRecords([]);
+      return;
+    }
+
+    const isReadOnlyViewer = user.role === 'viewer';
+    const isRestrictedNonStaff = user.role === 'guest' || isReadOnlyViewer;
+
+    const canSeedCatalog = Boolean(
+      user.role !== 'guest' && ['owner', 'manager', 'system_admin'].includes(user.role)
+    );
+
+    setCategoriesLoading(true);
+    const unsubscribeCategories = firestore.categories.subscribe(
+      user.organizationId,
+      async (data) => {
+        if (data.length === 0) {
+          if (canSeedCatalog) {
+            try {
+              console.log('Seeding categories from INITIAL_CATEGORIES...');
+              const seedItems = INITIAL_CATEGORIES.map(cat => ({
+                id: cat.id,
+                name: cat.name,
+                icon: cat.icon,
+                description: (cat as any).description || '',
+                sortOrder: parseInt(cat.id.split('_')[1] || '0', 10),
+                status: 'ACTIVE' as const
+              }));
+              await firestore.categories.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
+            } catch (err: any) {
+              console.error('Failed to seed categories:', err);
+              setCategoriesError(err.message || 'Error seeding categories');
+              setCategoriesLoading(false);
+            }
+          } else {
+            setCategories(INITIAL_CATEGORIES);
+            setCategoriesLoading(false);
+            setCategoriesError(null);
+          }
+        } else {
+          const sorted = [...data].sort((a: any, b: any) => a.sortOrder - b.sortOrder);
+          setCategories(sorted as unknown as MenuCategory[]);
+          setCategoriesLoading(false);
+          setCategoriesError(null);
+        }
+      },
+      (err: any) => {
+        console.error('Categories subscription error:', err);
+        if (user.role === 'guest') {
+          setCategories(INITIAL_CATEGORIES);
+          setCategoriesError(null);
+          setCategoriesLoading(false);
+        } else {
+          setCategoriesError(err.message || 'Failed to load categories');
+          setCategoriesLoading(false);
+        }
       }
-  }, []);
+    );
 
-  const handleImportConfirmed = useCallback((items: MenuItem[]) => {
-      setMenu(prev => [...prev, ...items]);
-      setIsReviewModalOpen(false);
-      setScannedItems([]);
-  }, []);
-
-  const handlePushNotification = useCallback((notif: Omit<Notification, 'id' | 'timestamp' | 'read'>) => {
-    const newNotif: Notification = {
-      ...notif,
-      id: `notif_${Date.now()}`,
-      timestamp: Date.now(),
-      read: false
-    };
-    setNotifications(prev => [newNotif, ...prev]);
-  }, []);
-
-  const handleUpdateTableAssignment = useCallback((tableId: string, staffId: string, staffName: string) => {
-    setTables(prev => prev.map(t => {
-        if (t.id === tableId) {
-          handlePushNotification({
-            targetStaffId: staffId,
-            title: 'Station Assigned',
-            message: `Lead for Table ${t.number}.`
-          });
-          return { ...t, assignedStaffId: staffId, assignedStaffName: staffName };
+    setTablesLoading(true);
+    const unsubscribeTables = firestore.tables.subscribe(
+      user.organizationId,
+      async (data) => {
+        if (data.length === 0) {
+          if (canSeedCatalog) {
+            try {
+              console.log('Seeding tables from INITIAL_TABLES...');
+              const seedItems = INITIAL_TABLES.map(table => ({
+                id: table.id,
+                name: `Table ${table.number}`,
+                capacity: table.capacity,
+                status: table.status as any,
+                shape: table.shape as any,
+                positionX: table.x,
+                positionY: table.y,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+              }));
+              await firestore.tables.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
+            } catch (err: any) {
+               console.error('Failed to seed tables:', err);
+               setTablesError(err.message || 'Error seeding tables');
+               setTablesLoading(false);
+            }
+          } else {
+            setTables(INITIAL_TABLES);
+            setTablesLoading(false);
+            setTablesError(null);
+          }
+        } else {
+          const mappedTables: Table[] = data.map(doc => ({
+            id: doc.id,
+            number: doc.name.replace('Table ', ''),
+            x: doc.positionX,
+            y: doc.positionY,
+            capacity: doc.capacity,
+            status: doc.status as TableStatus,
+            shape: doc.shape as any
+          }));
+          const sorted = mappedTables.sort((a,b) => a.number.localeCompare(b.number));
+          setTables(sorted);
+          setTablesLoading(false);
+          setTablesError(null);
         }
-        return t;
-    }));
-  }, [handlePushNotification]);
+      },
+      (err: any) => {
+        console.error('Tables subscription error:', err);
+        if (user.role === 'guest') {
+          setTables(INITIAL_TABLES);
+          setTablesError(null);
+          setTablesLoading(false);
+        } else {
+          setTablesError(err.message || 'Failed to sync tables');
+          setTablesLoading(false);
+        }
+      }
+    );
 
-  const handleGroupTables = useCallback((tableIds: string[], groupName: string) => {
-    const gid = `group_${Date.now()}`;
-    setTables(prev => prev.map(t => 
-        tableIds.includes(t.id) ? { ...t, groupId: gid, groupName } : t
-    ));
+    setMenuLoading(true);
+    const handleMenuData = async (data: any[]) => {
+      if (data.length === 0) {
+        if (canSeedCatalog) {
+          try {
+            console.log('Seeding menuItems from INITIAL_MENU...');
+            const seedItems = INITIAL_MENU.map((item, idx) => ({
+              id: item.id,
+              categoryId: item.categoryId,
+              name: item.name,
+              description: item.description || '',
+              price: item.price,
+              imageUrl: item.image,
+              status: item.available ? 'AVAILABLE' as const : 'UNAVAILABLE' as const,
+              options: (item.options || []).map((o, i) => ({
+                id: `opt_${Date.now()}_${i}`,
+                name: o.name,
+                priceModifier: o.priceModifier,
+                isAvailable: true
+              })),
+              sortOrder: idx,
+              visible_to_guest: item.visible_to_guest ?? true
+            }));
+            await firestore.menuItems.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
+          } catch (err: any) {
+             console.error('Failed to seed menuItems:', err);
+             setMenuError(err.message || 'Error seeding menu items');
+             setMenuLoading(false);
+          }
+        } else {
+          setMenu(user.role === 'guest' ? INITIAL_MENU.filter(m => m.visible_to_guest) : INITIAL_MENU);
+          setMenuLoading(false);
+          setMenuError(null);
+        }
+      } else {
+        const mappedMenu: MenuItem[] = data.map(doc => ({
+          id: doc.id,
+          categoryId: doc.categoryId,
+          name: doc.name,
+          description: doc.description || '',
+          price: doc.price,
+          image: doc.imageUrl || 'https://picsum.photos/200/200?random=' + Math.floor(Math.random() * 10),
+          status: doc.status === 'AVAILABLE' ? MenuItemStatus.AVAILABLE : MenuItemStatus.UNAVAILABLE,
+          available: doc.status !== 'UNAVAILABLE' && doc.status !== 'ARCHIVED',
+          visible_to_guest: (doc as any).visible_to_guest ?? true,
+          options: Array.isArray(doc.options)
+            ? doc.options
+                .filter((o: any) => o && typeof o === 'object')
+                .map((o: any) => {
+                  const rawMod = Number(o.priceModifier ?? o.price ?? 0);
+                  return {
+                    name: String(o.name || 'Option'),
+                    priceModifier: Number.isFinite(rawMod) ? rawMod : 0
+                  };
+                })
+            : []
+        }));
+        const sorted = mappedMenu.sort((a,b) => a.categoryId.localeCompare(b.categoryId) || a.name.localeCompare(b.name));
+        setMenu(sorted);
+        setMenuLoading(false);
+        setMenuError(null);
+      }
+    };
+    const handleMenuError = (err: any) => {
+      console.error('MenuItems subscription error:', err);
+      if (user.role === 'guest') {
+        setMenu(INITIAL_MENU.filter(m => m.visible_to_guest));
+        setMenuError(null);
+        setMenuLoading(false);
+      } else {
+        setMenuError(err.message || 'Failed to sync menu items');
+        setMenuLoading(false);
+      }
+    };
+    const unsubscribeMenu = user.role === 'guest'
+      ? firestore.menuItems.subscribeQuery(
+          user.organizationId,
+          { where: [{ field: 'visible_to_guest', operator: '==', value: true }] },
+          handleMenuData,
+          handleMenuError
+        )
+      : firestore.menuItems.subscribe(
+          user.organizationId,
+          handleMenuData,
+          handleMenuError
+        );
+
+    setInventoryLoading(!isRestrictedNonStaff);
+    if (isRestrictedNonStaff) {
+      setIngredients([]);
+      setInventoryError(null);
+    }
+    const unsubscribeInventory = !isRestrictedNonStaff ? firestore.inventory.subscribe(
+      user.organizationId,
+      async (data) => {
+        if (data.length === 0) {
+          if (canSeedCatalog) {
+            try {
+              console.log('Seeding inventory from INITIAL_INGREDIENTS...');
+              const seedItems = INITIAL_INGREDIENTS.map(ing => ({
+                id: ing.id,
+                name: ing.name,
+                unitOfMeasure: ing.unit,
+                currentStock: ing.stock,
+                minimumStockLevel: 10,
+                status: ing.stock <= 0 ? 'OUT_OF_STOCK' : ing.stock < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
+                costPerUnit: 0,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+              }));
+              await firestore.inventory.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
+            } catch (err: any) {
+              console.error('Failed to seed inventory:', err);
+              setInventoryError(err.message || 'Error seeding inventory');
+              setInventoryLoading(false);
+            }
+          } else {
+            setIngredients(INITIAL_INGREDIENTS);
+            setInventoryLoading(false);
+            setInventoryError(null);
+          }
+        } else {
+          const mappedIngredients: Ingredient[] = data.map(doc => ({
+            id: doc.id,
+            name: doc.name,
+            stock: doc.currentStock,
+            unit: doc.unitOfMeasure
+          }));
+          const sorted = mappedIngredients.sort((a,b) => a.name.localeCompare(b.name));
+          setIngredients(sorted);
+          setInventoryLoading(false);
+          setInventoryError(null);
+        }
+      },
+      (err: any) => {
+        console.error('Inventory subscription error:', err);
+        setInventoryError(err.message || 'Failed to sync inventory');
+        setInventoryLoading(false);
+      }
+    ) : () => {};
+
+    setOrdersLoading(!isReadOnlyViewer);
+    if (isReadOnlyViewer) {
+      setActiveOrders([]);
+      setOrdersError(null);
+    }
+    const activeOrdersQuery = user.role === 'guest'
+      ? {
+          where: [{
+            field: 'customerId',
+            operator: '==' as const,
+            value: user.uid
+          }],
+          limit: 50
+        }
+      : {
+          where: [{
+            field: 'status',
+            operator: 'in' as const,
+            value: ['AWAITING_APPROVAL', 'PENDING', 'PREPARING', 'READY', 'SERVED']
+          }],
+          limit: 100
+        };
+
+    const unsubscribeOrders = !isReadOnlyViewer ? firestore.orders.subscribeQuery(
+      user.organizationId,
+      activeOrdersQuery,
+      (data) => {
+        const mappedOrders: Order[] = data.map(doc => ({
+          id: doc.id,
+          tableId: doc.tableId,
+          customerId: doc.customerId,
+          customerName: doc.customerName,
+          status: doc.status as OrderStatus,
+          paymentStatus: doc.paymentStatus as PaymentStatus,
+          paymentMethod: (doc as any).paymentMethod,
+          txRef: (doc as any).txRef,
+          processorTransactionId: (doc as any).processorTransactionId,
+          paymentChannel: (doc as any).paymentChannel,
+          currency: (doc as any).currency,
+          total: doc.grandTotal,
+          timestamp: doc.createdAt || Date.now(),
+          updatedAt: doc.updatedAt,
+          preparingStartedAt: (doc as any).preparingStartedAt,
+          createdBy: (doc.orderSource as Role) || 'cashier',
+          guestAvatar: doc.guestAvatar,
+          guestColor: doc.guestColor,
+          items: doc.items.map(item => ({
+            id: item.menuItemId,
+            categoryId: item.legacyCartItem?.categoryId || 'cat_1', // legacy filler
+            name: item.name,
+            description: item.legacyCartItem?.description || '', // legacy filler
+            price: item.unitPrice,
+            image: item.legacyCartItem?.image || '', // legacy filler
+            status: MenuItemStatus.AVAILABLE,
+            available: true,
+            visible_to_guest: true,
+            cartId: item.id,
+            quantity: item.quantity,
+            selectedOptions: (item.optionsSelected || []).map((opt: any) => {
+              const rawMod = Number(opt?.price ?? opt?.priceModifier ?? 0);
+              return {
+                id: opt.optionId,
+                name: opt.name,
+                priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
+                isAvailable: true
+              };
+            }),
+            notes: item.notes,
+            groupId: item.legacyCartItem?.groupId,
+            groupName: item.legacyCartItem?.groupName
+          }))
+        }));
+        
+        // Sort in memory by timestamp descending to avoid requiring composite indexes on Firestore
+        mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
+        
+        setActiveOrders(mappedOrders);
+        if (user.role === 'guest') {
+          saveGuestSessionOrders(user.uid, mappedOrders);
+        }
+        setOrdersLoading(false);
+        setOrdersError(null);
+      },
+      (err: any) => {
+        if (user.role === 'guest') {
+          console.warn('Guest orders listener fallback active:', err?.code || err?.message || err);
+          const cached = loadGuestSessionOrders(user.uid);
+          if (cached.length > 0) {
+            setActiveOrders(prev => {
+              const byId = new Map<string, Order>();
+              [...prev, ...cached].forEach(o => byId.set(o.id, o));
+              return Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+            });
+          }
+          setOrdersLoading(false);
+          setOrdersError(null);
+        } else {
+          console.error('Orders subscription error:', err);
+          setOrdersError(err.message || 'Failed to sync active orders');
+          setOrdersLoading(false);
+        }
+      }
+    ) : () => {};
+
+    setStaffLoading(!isRestrictedNonStaff);
+    if (isRestrictedNonStaff) {
+      setStaffList([]);
+      setStaffError(null);
+    }
+    const unsubscribeStaff = !isRestrictedNonStaff ? firestore.staff.subscribe(
+      user.organizationId,
+      (data) => {
+        const mappedStaff: UserProfile[] = data.map(doc => ({
+          uid: doc.uid || doc.id,
+          name: doc.displayName || doc.firstName + ' ' + doc.lastName,
+          firstName: doc.firstName,
+          lastName: doc.lastName,
+          email: doc.email,
+          phone: doc.phone || '',
+          role: doc.role as any,
+          status: doc.status as any,
+          staffCode: doc.staffCode,
+          photoFileName: doc.avatarUrl,
+        }));
+        setStaffList(mappedStaff);
+        setStaffLoading(false);
+        setStaffError(null);
+      },
+      (err: any) => {
+        console.error('Staff subscription error:', err);
+        setStaffError(err.message || 'Failed to sync staff');
+        setStaffLoading(false);
+      }
+    ) : () => {};
+
+    const canManageRoleDefinitions = user.role === 'owner' || user.role === 'system_admin';
+    const unsubscribeRoleDefinitions = user.role !== 'guest' ? firestore.roleDefinitions.subscribe(
+      user.organizationId,
+      async (data) => {
+        if (data.length === 0) {
+          if (canManageRoleDefinitions) {
+            try {
+              const seedRoles = DEFAULT_ROLES.map(r => ({
+                id: String(r.id),
+                name: r.name,
+                permissions: r.permissions.map(p => String(p)),
+                isSystem: Boolean(r.isSystem)
+              }));
+              await firestore.roleDefinitions.batchSet(
+                user.organizationId!,
+                seedRoles as any,
+                user.uid || 'SYSTEM',
+                { silentOnPermissionDenied: true }
+              );
+            } catch (seedErr) {
+              console.warn('Role definitions seed skipped:', seedErr);
+              setRoleDefinitions(DEFAULT_ROLES);
+            }
+          } else {
+            setRoleDefinitions(DEFAULT_ROLES);
+          }
+          return;
+        }
+        const mappedRoles: RoleDefinition[] = data.map(doc => {
+          const basePerms = (doc.permissions || []) as Permission[];
+          if ((doc.id === 'owner' || doc.id === 'system_admin') && !basePerms.includes(Permission.MANAGE_BILLING)) {
+            return {
+              id: doc.id as Role,
+              name: doc.name,
+              isSystem: Boolean(doc.isSystem),
+              permissions: [...basePerms, Permission.MANAGE_BILLING]
+            };
+          }
+          return {
+            id: doc.id as Role,
+            name: doc.name,
+            isSystem: Boolean(doc.isSystem),
+            permissions: basePerms
+          };
+        });
+        const missingDefaults = DEFAULT_ROLES.filter(def => !mappedRoles.some(r => r.id === def.id));
+        const mergedRoles = [...mappedRoles, ...missingDefaults];
+        const defaultOrder = DEFAULT_ROLES.map(r => r.id);
+        mergedRoles.sort((a, b) => {
+          const ia = defaultOrder.indexOf(a.id);
+          const ib = defaultOrder.indexOf(b.id);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return a.name.localeCompare(b.name);
+        });
+        setRoleDefinitions(mergedRoles);
+      },
+      (err: any) => {
+        console.warn('Role definitions subscription fallback active:', err?.message || err);
+        setRoleDefinitions(DEFAULT_ROLES);
+      }
+    ) : () => {};
+
+    const unsubscribeTasks = !isRestrictedNonStaff ? firestore.tasks.subscribe(
+      user.organizationId,
+      (data) => {
+        const mappedTasks: Task[] = data.map(doc => ({
+          id: doc.id,
+          title: doc.title,
+          description: doc.description || '',
+          priority: (doc.priority as TaskPriority) || TaskPriority.MEDIUM,
+          status: (doc.status as TaskStatus) || TaskStatus.PENDING,
+          assignedToCode: doc.assignedToCode || '',
+          assignedToName: doc.assignedToName || '',
+          createdAt: doc.createdAt || Date.now(),
+          updatedAt: doc.updatedAt || Date.now(),
+          createdByCode: doc.createdByCode || doc.createdBy || 'SYSTEM'
+        }));
+        mappedTasks.sort((a, b) => b.createdAt - a.createdAt);
+        setTasks(mappedTasks);
+      },
+      (err: any) => {
+        console.warn('Tasks subscription fallback active:', err?.message || err);
+      }
+    ) : () => {};
+
+    const canSubscribeAudit = user.role !== 'guest' && ['owner', 'manager', 'system_admin'].includes(user.role);
+    const unsubscribeAuditLogs = canSubscribeAudit ? firestore.auditLogs.subscribe(
+      user.organizationId,
+      (data) => {
+        const mappedLogs: AuditLog[] = data.map(doc => ({
+          id: doc.id,
+          timestamp: doc.timestamp || doc.createdAt || Date.now(),
+          userRole: (doc.userRole as Role) || 'system_admin',
+          userIdentifier: doc.userIdentifier || doc.createdBy || 'System',
+          action: doc.action,
+          targetEntityType: doc.targetEntityType || doc.entityType || 'User',
+          targetEntityId: doc.targetEntityId || doc.entityId || 'N/A',
+          outcome: doc.outcome === 'FAILURE' ? ActionOutcome.FAILURE : ActionOutcome.SUCCESS,
+          notes: doc.notes
+        }));
+        mappedLogs.sort((a, b) => b.timestamp - a.timestamp);
+        setAuditLogs(mappedLogs.slice(0, 150));
+      },
+      (err: any) => {
+        console.warn('Audit logs subscription fallback active:', err?.message || err);
+      }
+    ) : () => {};
+
+    const canSubscribeAllShifts = user.role !== 'guest' && ['owner', 'manager', 'system_admin'].includes(user.role);
+    const handleShiftsData = (data: any[]) => {
+      const mapped = data.map(mapShiftDoc).sort((a, b) => b.checkInAt - a.checkInAt);
+      setShifts(mapped);
+      saveSessionShifts(user.organizationId, user.uid, mapped);
+    };
+    const handleShiftsError = (err: any) => {
+      if (
+        (err as any)?.code === 'permission-denied' ||
+        String(err?.message || '').includes('Missing or insufficient permissions')
+      ) {
+        shiftWriteBlockedRef.current = true;
+      }
+      console.warn('Shifts subscription fallback active:', err?.message || err);
+      const cached = loadSessionShifts(user.organizationId, user.uid);
+      if (cached.length > 0) {
+        setShifts(cached);
+      }
+    };
+    const unsubscribeShifts =
+      isRestrictedNonStaff
+        ? (() => {
+            setShifts([]);
+            return () => {};
+          })()
+        : canSubscribeAllShifts
+        ? firestore.shifts.subscribe(user.organizationId, handleShiftsData, handleShiftsError)
+        : firestore.shifts.subscribeQuery(
+            user.organizationId,
+            { where: [{ field: 'staffId', operator: '==', value: user.uid }], limit: 50 },
+            handleShiftsData,
+            handleShiftsError
+          );
+
+    const canSubscribeOrg = !isRestrictedNonStaff && Boolean(firestoreDb && auth?.currentUser);
+    const unsubscribeOrgProfile = canSubscribeOrg && firestoreDb
+      ? firestoreOnSnapshot(
+          firestoreDoc(firestoreDb, 'organizations', user.organizationId),
+          (snap) => {
+            if (snap.exists()) {
+              const d: any = snap.data() || {};
+              const rawStatus = String(d.status || 'ACTIVE').toUpperCase();
+              const normalizedStatus: OrganizationStatus =
+                rawStatus === 'SUSPENDED' || rawStatus === 'CANCELLED' ? rawStatus : 'ACTIVE';
+              setOrgProfile({
+                id: snap.id,
+                name: d.name || snap.id,
+                status: normalizedStatus,
+                plan: normalizePlan(d.plan),
+                contactEmail: d.contactEmail,
+                billingProviderId: d.billingProviderId || null,
+                trialEndsAt: typeof d.trialEndsAt === 'number' ? d.trialEndsAt : null,
+                updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : null
+              });
+            } else {
+              setOrgProfile(null);
+            }
+          },
+          (err: any) => {
+            console.warn('[Billing] Organization profile listener skipped:', err?.message || err);
+          }
+        )
+      : (() => {
+          setOrgProfile(null);
+          return () => {};
+        })();
+
+    const canSubscribeBilling = user.role === 'owner' || user.role === 'system_admin';
+    const unsubscribeSubscriptions = canSubscribeBilling
+      ? firestore.subscriptions.subscribe(
+          user.organizationId,
+          (data) => {
+            const mapped: SubscriptionRecord[] = data
+              .map((d: any) => ({
+                id: d.id,
+                organizationId: d.organizationId || user.organizationId || '',
+                planId: normalizePlan(d.planId),
+                status: (d.status || 'ACTIVE') as SubscriptionRecord['status'],
+                currentPeriodStart: Number(d.currentPeriodStart || d.createdAt || Date.now()),
+                currentPeriodEnd: Number(d.currentPeriodEnd || Date.now()),
+                cancelAtPeriodEnd: Boolean(d.cancelAtPeriodEnd),
+                amount: typeof d.amount === 'number' ? d.amount : undefined,
+                currency: d.currency === 'ETB' ? ('ETB' as const) : undefined,
+                txRef: d.txRef || d.id,
+                processorTransactionId: d.processorTransactionId || null,
+                channel: d.channel || null,
+                createdAt: d.createdAt,
+                updatedAt: d.updatedAt
+              }))
+              .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+            setSubscriptionRecords(mapped);
+          },
+          (err: any) => {
+            console.warn('[Billing] Subscriptions listener skipped:', err?.message || err);
+          }
+        )
+      : (() => {
+          setSubscriptionRecords([]);
+          return () => {};
+        })();
+
+    return () => {
+      unsubscribeCategories();
+      unsubscribeTables();
+      unsubscribeMenu();
+      unsubscribeInventory();
+      unsubscribeOrders();
+      unsubscribeStaff();
+      unsubscribeRoleDefinitions();
+      unsubscribeTasks();
+      unsubscribeAuditLogs();
+      unsubscribeShifts();
+      unsubscribeOrgProfile();
+      unsubscribeSubscriptions();
+    };
+  }, [user?.organizationId, user?.uid, user?.role]);
+
+  const cleanDeepLinkUrlIfResolved = useCallback(() => {
+    try {
+      if (typeof window !== 'undefined' && window.location.search) {
+        const pending = pendingDeepLinkRef.current;
+        if (!pending.item && !pending.table && !pending.category) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }
+    } catch (e) {}
   }, []);
 
-  const handleUngroupTables = useCallback((groupId: string) => {
-      setTables(prev => prev.map(t => 
-          t.groupId === groupId ? { ...t, groupId: undefined, groupName: undefined } : t
-      ));
+  const handleConsumeCategoryParam = useCallback(() => {
+    pendingDeepLinkRef.current.category = null;
+    setDeepLinkCategoryParam(null);
+    cleanDeepLinkUrlIfResolved();
+  }, [cleanDeepLinkUrlIfResolved]);
+
+  useEffect(() => {
+    try {
+      const itemParam = pendingDeepLinkRef.current.item;
+      if (itemParam && menu && menu.length > 0) {
+        const matchedItem = menu.find(i => 
+          i.id.toLowerCase() === itemParam.toLowerCase() ||
+          i.name.toLowerCase() === itemParam.toLowerCase() ||
+          i.name.toLowerCase().replace(/\s+/g, '_') === itemParam.toLowerCase() ||
+          i.name.toLowerCase().replace(/\s+/g, '-') === itemParam.toLowerCase()
+        );
+        pendingDeepLinkRef.current.item = null;
+        if (matchedItem) {
+          setPendingSelectionItem(matchedItem);
+        }
+        cleanDeepLinkUrlIfResolved();
+      }
+    } catch (e) {
+      console.error("[IRSW] Item deep link error:", e);
+    }
+  }, [menu, cleanDeepLinkUrlIfResolved]);
+
+  useEffect(() => {
+    try {
+      const tableParam = pendingDeepLinkRef.current.table;
+      if (tableParam && tables && tables.length > 0) {
+        const normalizedParam = tableParam.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const numericParam = normalizedParam.replace(/^t/, '').replace(/^0+/, '');
+        const matchedTable = tables.find(t =>
+          t.id.toLowerCase() === tableParam.toLowerCase() ||
+          t.number.toLowerCase() === tableParam.toLowerCase() ||
+          t.id.toLowerCase().replace(/[^a-z0-9]/g, '') === normalizedParam ||
+          (numericParam && t.number.replace(/^0+/, '').toLowerCase() === numericParam)
+        );
+        pendingDeepLinkRef.current.table = null;
+        if (matchedTable) {
+          setSelectedTableId(matchedTable.id);
+          logAction('TABLE_SAMPLED', 'Table', matchedTable.id, ActionOutcome.SUCCESS, `Guest paired to Station ${matchedTable.number} via QR code scan.`);
+        }
+        cleanDeepLinkUrlIfResolved();
+      }
+    } catch (e) {
+      console.error("[IRSW] Table deep link error:", e);
+    }
+  }, [tables, logAction, cleanDeepLinkUrlIfResolved]);
+  
+  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
+  const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+  const [isTableModalOpen, setIsTableModalOpen] = useState(false);
+  const [pendingSelectionItem, setPendingSelectionItem] = useState<MenuItem | null>(null);
+  const [lastConfirmedOrder, setLastConfirmedOrder] = useState<Order | null>(null);
+  const [chapaTargetOrder, setChapaTargetOrder] = useState<Order | null>(null);
+  const [isClearCartModalOpen, setIsClearCartModalOpen] = useState(false);
+  const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
+  const [isTerminating, setIsTerminating] = useState(false);
+  const [isMapTestOpen, setIsMapTestOpen] = useState(false);
+  
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [qrNotification, setQrNotification] = useState<{ message: string, type: 'success' | 'info' | 'error' } | null>(null);
+
+  const showQRToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
+    setQrNotification({ message, type });
+    setTimeout(() => {
+      setQrNotification(null);
+    }, 4500);
   }, []);
 
-  const customerOrders = useMemo(() => {
-    if (user?.role !== Role.CUSTOMER) return [];
-    return orders.filter(o => o.customerName === user.name);
-  }, [orders, user]);
+  const handleQRScan = useCallback((scannedText: string) => {
+    setIsScannerOpen(false);
+    try {
+      let url: URL;
+      try {
+        url = new URL(scannedText);
+      } catch (_) {
+        url = new URL(`https://dummy.com/?${scannedText.includes('=') ? scannedText : 'table=' + scannedText}`);
+      }
+      const params = new URLSearchParams(url.search);
+      const itemParam = params.get('item');
+      const tableParam = params.get('table');
+      const categoryParam = params.get('category');
+      let matchedAny = false;
 
-  const pendingGuestOrders = useMemo(() => {
-    return orders.filter(o => o.status === OrderStatus.AWAITING_APPROVAL && o.createdBy === Role.CUSTOMER);
-  }, [orders]);
+      if (tableParam) {
+        const normalizedParam = tableParam.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const numericParam = normalizedParam.replace(/^t/, '').replace(/^0+/, '');
+        const matchedTable = tables.find(t => 
+          t.id.toLowerCase() === tableParam.toLowerCase() ||
+          t.number.toLowerCase() === tableParam.toLowerCase() ||
+          t.id.toLowerCase().replace(/[^a-z0-9]/g, '') === normalizedParam ||
+          (numericParam && t.number.replace(/^0+/, '').toLowerCase() === numericParam)
+        );
+        if (matchedTable) {
+          setSelectedTableId(matchedTable.id);
+          logAction('TABLE_SAMPLED', 'Table', matchedTable.id, ActionOutcome.SUCCESS, `Terminal paired to Station ${matchedTable.number} via QR code scan.`);
+          showQRToast(`Paired successfully to Station ${matchedTable.number}!`, 'success');
+          matchedAny = true;
+        }
+      }
 
-  const selectedTable = useMemo(() => tables.find(t => t.id === selectedTableId), [tables, selectedTableId]);
+      if (categoryParam) {
+        setDeepLinkCategoryParam(categoryParam);
+        showQRToast(`Filtered menu to category: ${categoryParam}`, 'info');
+        matchedAny = true;
+      }
 
-  const currentStaffNotifs = useMemo(() => 
-    notifications.filter(n => n.targetStaffId === user?.staffCode && !n.read), 
-    [notifications, user?.staffCode]
+      if (itemParam) {
+        const matchedItem = menu.find(i => 
+          i.id.toLowerCase() === itemParam.toLowerCase() ||
+          i.name.toLowerCase() === itemParam.toLowerCase() ||
+          i.name.toLowerCase().replace(/\s+/g, '_') === itemParam.toLowerCase() ||
+          i.name.toLowerCase().replace(/\s+/g, '-') === itemParam.toLowerCase()
+        );
+        if (matchedItem) {
+          setPendingSelectionItem(matchedItem);
+          logAction('QR_SCANNED', 'MenuItem', matchedItem.id, ActionOutcome.SUCCESS, `Selected menu item via QR scan: ${matchedItem.name}`);
+          showQRToast(`Found menu item: ${matchedItem.name}`, 'success');
+          matchedAny = true;
+        }
+      }
+
+      if (matchedAny) return;
+
+      const directTable = tables.find(t => 
+        t.id.toLowerCase() === scannedText.toLowerCase() ||
+        t.number.toLowerCase() === scannedText.toLowerCase()
+      );
+      if (directTable) {
+        setSelectedTableId(directTable.id);
+        logAction('TABLE_SAMPLED', 'Table', directTable.id, ActionOutcome.SUCCESS, `Terminal locked to Station ${directTable.number} via numeric scans.`);
+        showQRToast(`Paired successfully to Station ${directTable.number}!`, 'success');
+        return;
+      }
+
+      const directItem = menu.find(i => 
+        i.id.toLowerCase() === scannedText.toLowerCase() ||
+        i.name.toLowerCase() === scannedText.toLowerCase()
+      );
+      if (directItem) {
+        setPendingSelectionItem(directItem);
+        logAction('QR_SCANNED', 'MenuItem', directItem.id, ActionOutcome.SUCCESS, `Found item: ${directItem.name}`);
+        showQRToast(`Selecting item: ${directItem.name}`, 'success');
+        return;
+      }
+
+      showQRToast(`Scanned raw data: "${scannedText}"`, 'info');
+    } catch (e: any) {
+      showQRToast(`Could not decode scanned text`, 'error');
+    }
+  }, [tables, menu, logAction, showQRToast]);
+
+  const guestActiveOrders = useMemo(() => {
+    if (!user || user.role !== 'guest') return [];
+    return activeOrders.filter(o =>
+      (o.customerId === user.uid || (!o.customerId && o.customerName === user.name)) &&
+      o.status !== OrderStatus.PAID &&
+      o.status !== OrderStatus.CANCELLED
+    );
+  }, [user, activeOrders]);
+
+  useEffect(() => {
+    if (isHistoryModalOpen && user?.organizationId) {
+      if (user.role === 'guest' && !auth?.currentUser) {
+        setHistoricalOrders(
+          activeOrders.filter(o => o.customerId === user.uid || (!o.customerId && o.customerName === user.name))
+        );
+        return;
+      }
+
+      const fetchHistory = async () => {
+        try {
+          const queryOptions: any = {
+            limit: 50
+          };
+          
+          if (user.role === 'guest') {
+             queryOptions.where = [{ field: 'customerId', operator: '==', value: user.uid }];
+          } else {
+             const currentTable = tables.find(t => t.id === selectedTableId);
+             if (currentTable) {
+               queryOptions.where = [{ field: 'tableId', operator: '==', value: currentTable.number }];
+             } else {
+               queryOptions.where = [{ field: 'status', operator: 'in', value: ['PAID', 'CANCELLED'] }];
+             }
+          }
+
+          if (!user?.organizationId) return;
+          const rawData = await firestore.orders.executeQuery(user.organizationId, queryOptions);
+          const mappedOrders: Order[] = rawData.map((doc: any) => ({
+            id: doc.id,
+            tableId: doc.tableId,
+            customerId: doc.customerId,
+            customerName: doc.customerName,
+            status: doc.status as OrderStatus,
+            paymentStatus: doc.paymentStatus as PaymentStatus,
+            paymentMethod: doc.paymentMethod,
+            txRef: doc.txRef,
+            processorTransactionId: doc.processorTransactionId,
+            paymentChannel: doc.paymentChannel,
+            currency: doc.currency,
+            total: doc.grandTotal,
+            timestamp: doc.createdAt || Date.now(),
+            createdBy: (doc.orderSource as Role) || 'cashier',
+            guestAvatar: doc.guestAvatar,
+            guestColor: doc.guestColor,
+            items: doc.items.map((item: any) => ({
+              id: item.menuItemId,
+              categoryId: item.legacyCartItem?.categoryId || 'cat_1',
+              name: item.name,
+              description: item.legacyCartItem?.description || '',
+              price: item.unitPrice,
+              image: item.legacyCartItem?.image || '',
+              status: MenuItemStatus.AVAILABLE,
+              available: true,
+              visible_to_guest: true,
+              cartId: item.id,
+              quantity: item.quantity,
+              selectedOptions: (item.optionsSelected || []).map((opt: any) => {
+                const rawMod = Number(opt?.price ?? opt?.priceModifier ?? 0);
+                return {
+                  id: opt.optionId,
+                  name: opt.name,
+                  priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
+                  isAvailable: true
+                };
+              }),
+              notes: item.notes,
+              groupId: item.legacyCartItem?.groupId,
+              groupName: item.legacyCartItem?.groupName
+            }))
+          }));
+          
+          // Sort in memory by timestamp descending to avoid requiring composite indexes on Firestore
+          mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
+          
+          setHistoricalOrders(mappedOrders);
+        } catch (error: any) {
+          if (user?.role === 'guest') {
+            console.warn('Guest historical orders fallback active:', error?.code || error?.message);
+            const cached = loadGuestSessionOrders(user.uid);
+            const mergedMap = new Map<string, Order>();
+            [...cached, ...activeOrders].forEach(o => {
+              if (o.customerId === user.uid || (!o.customerId && o.customerName === user.name)) {
+                mergedMap.set(o.id, o);
+              }
+            });
+            setHistoricalOrders(Array.from(mergedMap.values()).sort((a, b) => b.timestamp - a.timestamp));
+          } else {
+            console.error("Failed to load historical orders", error);
+          }
+        }
+      };
+      
+      fetchHistory();
+    }
+  }, [isHistoryModalOpen, user, selectedTableId, tables, activeOrders]);
+
+  const historyOrders = historicalOrders;
+
+  const clearSessionState = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    setActiveView('LANDING');
+    setCart([]);
+    setSelectedTableId(null);
+    setMenu([]);
+    setCategories([]);
+    setIngredients([]);
+    setTables([]);
+    setActiveOrders([]);
+    setHistoricalOrders([]);
+    setStaffList([]);
+    setAuditLogs([]);
+    setTasks([]);
+    setRoleDefinitions(DEFAULT_ROLES);
+    setShifts([]);
+    setOrgProfile(null);
+    setSubscriptionRecords([]);
+    setPendingSelectionItem(null);
+    setLastConfirmedOrder(null);
+    setChapaTargetOrder(null);
+    setQrNotification(null);
+    setIsShiftModalOpen(false);
+    setIsLogoutModalOpen(false);
+    setSecurityError(null);
+    try {
+      localStorage.removeItem(CART_STORAGE_KEY);
+      localStorage.removeItem(PREFS_VIEW_KEY);
+      if (typeof sessionStorage !== 'undefined') {
+        Object.keys(sessionStorage)
+          .filter(k => k.startsWith(GUEST_ORDERS_STORAGE_PREFIX) || k.startsWith(SESSION_SHIFTS_PREFIX))
+          .forEach(k => sessionStorage.removeItem(k));
+      }
+    } catch (e) {}
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setIsTerminating(true);
+    try {
+      if (auth?.currentUser) {
+        logAction('SESSION_TERMINATION', 'User', user?.staffCode || user?.sessionId || 'Unknown', ActionOutcome.SUCCESS);
+      }
+      clearSessionState();
+      await authLogout();
+    } catch (err) {
+      console.error('Logout failed:', err);
+    } finally {
+      clearSessionState();
+      setIsTerminating(false);
+    }
+  }, [user, logAction, authLogout, clearSessionState]);
+
+  const handleResetSession = useCallback(async () => {
+    setIsTerminating(true);
+    try {
+      if (user?.role === 'guest' && guestActiveOrders.length > 0) {
+        logAction('GUEST_EXIT_ACTIVE', 'User', user?.sessionId || 'Unknown', ActionOutcome.SUCCESS, 'Guest exited UI while orders are pending.');
+      } else {
+        logAction('GUEST_RESET', 'User', user?.sessionId || 'Unknown', ActionOutcome.SUCCESS);
+      }
+      clearSessionState();
+      await authLogout();
+    } catch (err) {
+      console.error('Session reset failed:', err);
+    } finally {
+      clearSessionState();
+      setIsTerminating(false);
+    }
+  }, [user, guestActiveOrders, logAction, authLogout, clearSessionState]);
+
+  const handleUnauthorizedRoute = useCallback(() => {
+    if (!user || user.role === 'guest') {
+      void handleLogout();
+      return;
+    }
+    setActiveView(getDefaultViewForRole(user.role));
+  }, [user, handleLogout]);
+
+  const hasPermission = useCallback((perm: Permission): boolean => {
+    if (!user) return false;
+    const roleDef = roleDefinitions.find(r => r.id === user.role);
+    return roleDef?.permissions.includes(perm) || false;
+  }, [user, roleDefinitions]);
+
+  const subscriptionLock = useMemo(
+    () => isOrganizationSuspended(orgProfile, subscriptionRecords),
+    [orgProfile, subscriptionRecords]
   );
 
-  return (
-    <Suspense fallback={<LoadingFallback />}>
-        <ConnectivityBanner isOffline={isOffline} syncCount={syncCount} />
-        
-        {/* Intelligence Pulse Button */}
-        {user && (
-            <button 
-                onClick={() => setIsAssistantOpen(true)}
-                className="fixed bottom-6 right-6 z-[400] w-16 h-16 bg-brand-600 text-white rounded-[2rem] shadow-glow flex items-center justify-center hover:scale-110 active:scale-90 transition-all group"
-                aria-label="Summon Assistant"
-            >
-                <div className="absolute inset-0 bg-brand-400 rounded-[2rem] animate-ping opacity-20 group-hover:opacity-40"></div>
-                <i className="fas fa-wand-magic-sparkles text-xl relative z-10 group-hover:rotate-12 transition-transform"></i>
-            </button>
-        )}
+  const canAccessView = useCallback((view: string, targetUser: UserProfile | null = user): boolean => {
+    if (!targetUser) return false;
+    if (subscriptionLock.locked && targetUser.role !== 'guest') {
+      const canRecoverBilling = targetUser.role === 'owner' || targetUser.role === 'system_admin';
+      if (canRecoverBilling) {
+        return view === 'ADMIN_BILLING' || view === 'PROFILE';
+      }
+      return false;
+    }
+    if (view === 'PROFILE') return STAFF_VIEW_ACCESS.includes(targetUser.role);
+    if (view === 'CUSTOMER') {
+      if (targetUser.role === 'guest' || targetUser.role === 'viewer') return true;
+      const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
+      return roleDef?.permissions.includes(Permission.VIEW_CUSTOMER_MENU) || false;
+    }
+    if (view === 'POS') return POS_ACCESS.includes(targetUser.role);
+    if (view === 'KDS') return KDS_ACCESS.includes(targetUser.role);
+    if (view === 'ADMIN_BILLING') {
+      return targetUser.role === 'owner' || targetUser.role === 'system_admin';
+    }
+    if (view.startsWith('ADMIN') || view === 'MAP_OVERLAY') {
+      if (!ADMIN_ACCESS.includes(targetUser.role)) return false;
+      const reqPerm = SECTION_PERMISSION_MAP[view];
+      if (!reqPerm) return true;
+      const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
+      return roleDef?.permissions.includes(reqPerm) || false;
+    }
+    return false;
+  }, [user, roleDefinitions, subscriptionLock.locked]);
 
-        <div className="fixed top-20 right-6 z-[400] flex flex-col gap-4 max-w-sm pointer-events-none">
-          {currentStaffNotifs.map(n => (
-            <div key={n.id} className="bg-slate-900/95 backdrop-blur-xl text-white p-6 rounded-[2.5rem] shadow-2xl border border-white/10 flex items-start gap-5 animate-in slide-in-from-right-12 duration-500 pointer-events-auto">
-              <div className="w-12 h-12 bg-brand-500 rounded-2xl flex items-center justify-center shrink-0 shadow-glow">
-                <i className="fas fa-tower-broadcast text-lg"></i>
-              </div>
-              <div className="flex-1">
-                <h4 className="font-black text-sm uppercase tracking-widest leading-none">{n.title}</h4>
-                <p className="text-[11px] text-slate-400 font-bold mt-2 leading-relaxed">{n.message}</p>
-                <button 
-                  onClick={() => setNotifications(prev => prev.map(it => it.id === n.id ? { ...it, read: true } : it))}
-                  className="mt-4 text-[9px] font-black uppercase text-brand-400 tracking-widest hover:text-brand-300"
-                >
-                  Clear Signal
-                </button>
+  useEffect(() => {
+    if (user) {
+      setSecurityError(null);
+      if (subscriptionLock.locked && (user.role === 'owner' || user.role === 'system_admin')) {
+        setActiveView('ADMIN_BILLING');
+      } else if (user.role === 'guest') {
+        setActiveView('CUSTOMER');
+      } else {
+        let savedView = 'LANDING';
+        try { savedView = localStorage.getItem(PREFS_VIEW_KEY) || 'LANDING'; } catch(e) {}
+        if (!savedView || savedView === 'LANDING' || savedView === 'CUSTOMER' || !canAccessView(savedView, user)) {
+          setActiveView(getDefaultViewForRole(user.role));
+        }
+      }
+      logAction('SESSION_ESTABLISHED', 'User', user.staffCode || user.sessionId || 'N/A', ActionOutcome.SUCCESS);
+    }
+  }, [user?.uid, user?.role, user?.organizationId, subscriptionLock.locked]);
+
+  useEffect(() => {
+    if (user && activeView !== 'LANDING' && !canAccessView(activeView, user)) {
+      setActiveView(
+        subscriptionLock.locked && (user.role === 'owner' || user.role === 'system_admin')
+          ? 'ADMIN_BILLING'
+          : getDefaultViewForRole(user.role)
+      );
+    }
+  }, [user, activeView, canAccessView, subscriptionLock.locked]);
+
+  // Verify subscription checkout redirect (?sub_tx_ref=...) when Owner/System Admin returns from Chapa
+  useEffect(() => {
+    if (!user || (user.role !== 'owner' && user.role !== 'system_admin')) return;
+    if (typeof window === 'undefined' || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const subTxRef = params.get('sub_tx_ref');
+    if (!subTxRef) return;
+    setActiveView('ADMIN_BILLING');
+    if (!isServerApiEnabled()) {
+      showQRToast(`Subscription verification is ${SERVER_API_UNAVAILABLE_MESSAGE.toLowerCase()}`, 'info');
+      try {
+        params.delete('sub_tx_ref');
+        const cleanSearch = params.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`);
+      } catch {}
+      return;
+    }
+    verifySubscriptionPayment(subTxRef)
+      .then((res) => {
+        if (res.success && res.status === 'PAID') {
+          showQRToast(`Subscription activated (${res.planId || 'PRO'}).`, 'success');
+        } else {
+          showQRToast(res.message || 'Subscription checkout pending verification.', 'info');
+        }
+      })
+      .catch((err: any) => {
+        showQRToast(err?.message || 'Unable to verify returned subscription checkout.', 'error');
+      })
+      .finally(() => {
+        try {
+          params.delete('sub_tx_ref');
+          const cleanSearch = params.toString();
+          window.history.replaceState({}, '', `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`);
+        } catch {}
+      });
+  }, [user?.uid, user?.role]);
+
+  const executeSubmitOrder = useCallback(async () => {
+    if (!user || !user.organizationId || cart.length === 0) return;
+    const currentTable = tables.find(t => t.id === selectedTableId);
+    const totalAmount = cart.reduce((acc, i) => acc + (i.price * i.quantity), 0);
+
+    try {
+      const preparedItems = await Promise.all(cart.map(async item => {
+        const baseItem: any = {
+          id: item.cartId || `cart_${Date.now()}_${Math.random().toString(36).substring(2)}`,
+          menuItemId: item.id,
+          name: item.name,
+          quantity: item.quantity,
+          unitPrice: item.price,
+          optionsSelected: (item.selectedOptions || []).map(o => {
+            const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
+            return {
+              optionId: o.name,
+              name: o.name,
+              price: Number.isFinite(rawMod) ? rawMod : 0
+            };
+          }),
+          fulfilled: false,
+          legacyCartItem: item
+        };
+        if (item.notes) {
+          baseItem.notes = item.notes;
+        }
+
+        // Only staff roles have read access to recipes/inventory for cost snapshot capture
+        if (user.role !== 'guest') {
+          try {
+            const snapshot = await captureOrderItemSnapshot(user.organizationId!, baseItem);
+            if (snapshot) {
+              return {
+                ...baseItem,
+                recipeId: snapshot.recipeId,
+                recipeVersion: snapshot.recipeVersion,
+                snapshotCapturedAt: snapshot.snapshotCapturedAt,
+                resourceSnapshot: snapshot.resourceSnapshot,
+                estimatedFoodCost: snapshot.estimatedFoodCost
+              };
+            }
+          } catch (snapError) {
+            console.error('Failed to capture snapshot for item', item.id, snapError);
+          }
+        }
+
+        return baseItem;
+      }));
+
+      // Offline/local fallback if Firebase Anonymous Auth is disabled in Console
+      if (user.role === 'guest' && !auth?.currentUser) {
+        const localOrder: Order = {
+          id: `local_${Date.now()}`,
+          tableId: currentTable?.number,
+          customerId: user.uid,
+          customerName: user.name,
+          status: OrderStatus.AWAITING_APPROVAL,
+          paymentStatus: PaymentStatus.PENDING,
+          total: totalAmount,
+          timestamp: Date.now(),
+          createdBy: 'guest',
+          guestAvatar: user.guestAvatar,
+          guestColor: user.guestColor,
+          items: cart
+        };
+        setActiveOrders(prev => [localOrder, ...prev]);
+        setCart([]);
+        setSecurityError(null);
+        logAction('ORDER_SUBMITTED', 'Order', localOrder.id, ActionOutcome.SUCCESS, 'Local demo fallback order.');
+        showQRToast('Order saved in local catalog mode (enable Firebase Anonymous Auth for live kitchen sync).', 'info');
+        return;
+      }
+
+      const orderDoc: Record<string, any> = {
+        customerName: user.name,
+        customerId: user.uid,
+        orderType: currentTable ? 'DINE_IN' : 'TAKEAWAY',
+        status: 'AWAITING_APPROVAL',
+        paymentStatus: 'PENDING',
+        subtotal: totalAmount,
+        taxTotal: 0,
+        discountTotal: 0,
+        grandTotal: totalAmount,
+        orderSource: user.role,
+        kitchenStatus: 'PENDING',
+        items: preparedItems
+      };
+      if (currentTable?.number) orderDoc.tableId = currentTable.number;
+      if (user.guestAvatar) orderDoc.guestAvatar = user.guestAvatar;
+      if (user.guestColor) orderDoc.guestColor = user.guestColor;
+
+      const created = await firestore.orders.create(user.organizationId, orderDoc as any, user.uid || 'SYSTEM');
+      const submittedOrder: Order = {
+        id: created.id,
+        tableId: currentTable?.number,
+        customerId: user.uid,
+        customerName: user.name,
+        status: OrderStatus.AWAITING_APPROVAL,
+        paymentStatus: PaymentStatus.PENDING,
+        total: totalAmount,
+        timestamp: created.createdAt || Date.now(),
+        updatedAt: created.updatedAt || Date.now(),
+        createdBy: user.role,
+        guestAvatar: user.guestAvatar,
+        guestColor: user.guestColor,
+        items: cart
+      };
+      setActiveOrders(prev => {
+        const next = prev.some(o => o.id === submittedOrder.id) ? prev : [submittedOrder, ...prev];
+        if (user.role === 'guest') {
+          saveGuestSessionOrders(user.uid, next);
+        }
+        return next;
+      });
+      setCart([]);
+      setSecurityError(null);
+      logAction('ORDER_SUBMITTED', 'Order', created.id || 'NEW', ActionOutcome.SUCCESS);
+      showQRToast('Order sent for approval!', 'success');
+    } catch (err: any) {
+      setSecurityError(err.message);
+      logAction('ORDER_COMMIT_FAILURE', 'Order', 'NEW', ActionOutcome.FAILURE, err.message);
+      showQRToast(err?.message || 'Unable to place order.', 'error');
+    }
+  }, [user, cart, logAction, tables, selectedTableId, showQRToast]);
+
+  const handleApproveGuestOrder = useCallback(async (o: Order) => {
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
+      showQRToast('Insufficient permissions to approve orders.', 'error');
+      return;
+    }
+    await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.PENDING }, user.uid || 'SYSTEM');
+    logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} approved guest request.`);
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleRejectGuestOrder = useCallback(async (o: Order) => {
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
+      showQRToast('Insufficient permissions to reject orders.', 'error');
+      return;
+    }
+    await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.CANCELLED }, user.uid || 'SYSTEM');
+    logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} rejected guest request.`);
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleCashierConfirmPayment = useCallback(async (
+    o: Order,
+    method: 'CASH' | 'CARD' | 'TELEBIRR' | 'CHAPA' = (o.paymentMethod as any) || 'CASH',
+    meta?: {
+      txRef?: string;
+      processorTransactionId?: string;
+      channel?: string;
+      gateway?: 'CHAPA_API' | 'SANDBOX_SIMULATOR' | 'MANUAL';
+      currency?: string;
+    }
+  ) => {
+    if (!user?.organizationId || !hasPermission(Permission.PROCESS_PAYMENTS)) {
+      showQRToast('Insufficient permissions to process payments.', 'error');
+      return;
+    }
+    try {
+      await InventoryPostingEngine.completeOrderPaymentAndInventoryPosting(
+        user.organizationId,
+        o.id,
+        user.uid || 'SYSTEM',
+        {
+          paymentMethod: method,
+          txRef: meta?.txRef || o.txRef,
+          processorTransactionId: meta?.processorTransactionId || o.processorTransactionId,
+          channel: meta?.channel || o.paymentChannel,
+          gateway: meta?.gateway || (method === 'CHAPA' ? 'SANDBOX_SIMULATOR' : 'MANUAL'),
+          currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD')
+        }
+      );
+      setLastConfirmedOrder({
+        ...o,
+        status: OrderStatus.PAID,
+        paymentStatus: PaymentStatus.PAID,
+        paymentMethod: method,
+        txRef: meta?.txRef || o.txRef,
+        processorTransactionId: meta?.processorTransactionId || o.processorTransactionId,
+        paymentChannel: meta?.channel || o.paymentChannel,
+        currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD')
+      });
+      if (method === 'CASH' && activeUserShift && activeUserShift.drawerEnabled) {
+        const saleAmount = Math.max(0, Number(o.total || 0));
+        if (saleAmount > 0) {
+          const nextCashSales = Number(activeUserShift.cashSalesTotal || 0) + saleAmount;
+          const nextExpected = Math.max(
+            0,
+            Number(activeUserShift.openingFloat || 0) +
+              nextCashSales +
+              computeNetAdjustments(activeUserShift.adjustments || [])
+          );
+          setShifts(prev => {
+            const next = prev.map(s =>
+              s.id === activeUserShift.id
+                ? { ...s, cashSalesTotal: nextCashSales, expectedCash: nextExpected }
+                : s
+            );
+            saveSessionShifts(user.organizationId, user.uid, next);
+            return next;
+          });
+          if (!activeUserShift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+            firestore.shifts
+              .update(
+                user.organizationId,
+                activeUserShift.id,
+                { cashSalesTotal: nextCashSales, expectedCash: nextExpected },
+                user.uid || 'SYSTEM',
+                { silentOnPermissionDenied: true }
+              )
+              .catch(shiftErr => {
+                if ((shiftErr as any)?.code === 'permission-denied') {
+                  shiftWriteBlockedRef.current = true;
+                }
+                console.warn('[Shift] Cash sale sync skipped:', shiftErr?.message || shiftErr);
+              });
+          }
+        }
+      }
+      logAction('PAYMENT_CONFIRMED', 'Order', o.id, ActionOutcome.SUCCESS, `Settled via ${method}${meta?.txRef ? ` (${meta.txRef})` : ''}.`);
+      showQRToast(`Payment settled via ${method}!`, 'success');
+    } catch (error: any) {
+      console.error('Payment and inventory posting failed:', error);
+      logAction('PAYMENT_CONFIRMED', 'Order', o.id, ActionOutcome.FAILURE, error?.message);
+      showQRToast(error?.message || 'Payment settlement failed.', 'error');
+    }
+  }, [user, activeUserShift, logAction, showQRToast]);
+
+  const handleChapaCompletion = useCallback(async (payload: ChapaPaymentCompletionPayload) => {
+    if (!user?.organizationId) return;
+    const isStaffCashier = user.role !== 'guest' && hasPermission(Permission.PROCESS_PAYMENTS);
+    const expectedAmount = Number((payload.order as any).grandTotal ?? payload.order.total ?? 0);
+
+    try {
+      if (String(payload.currency || '').toUpperCase() !== 'ETB') {
+        showQRToast('Invalid payment currency. Expected ETB.', 'error');
+        setChapaTargetOrder(null);
+        return;
+      }
+
+      let verifiedTxRef = payload.txRef;
+      let verifiedProcessorId = payload.processorTransactionId;
+      let verifiedChannel = payload.channel;
+      let verifiedMode = payload.mode;
+
+      if (auth?.currentUser) {
+        if (!isServerApiEnabled()) {
+          showQRToast(`Chapa verification is ${SERVER_API_UNAVAILABLE_MESSAGE.toLowerCase()}`, 'error');
+          setChapaTargetOrder(null);
+          return;
+        }
+        const serverCheck = await verifyChapaPayment(payload.txRef);
+        const verifiedAmount = Number(serverCheck.amount || 0);
+        if (
+          !serverCheck.success ||
+          serverCheck.status !== 'PAID' ||
+          serverCheck.txRef !== payload.txRef ||
+          String(serverCheck.currency || '').toUpperCase() !== 'ETB' ||
+          (serverCheck.orderId && serverCheck.orderId !== payload.order.id) ||
+          (expectedAmount > 0 && Math.abs(verifiedAmount - expectedAmount) > 0.01)
+        ) {
+          logAction(
+            'PAYMENT_VERIFICATION_REJECTED',
+            'Order',
+            payload.order.id,
+            ActionOutcome.FAILURE,
+            `Chapa verification mismatch for ${payload.txRef}`
+          );
+          showQRToast('Payment verification mismatch detected. Order was not settled.', 'error');
+          setChapaTargetOrder(null);
+          return;
+        }
+        verifiedTxRef = serverCheck.txRef;
+        verifiedProcessorId = serverCheck.processorTransactionId || payload.processorTransactionId;
+        verifiedChannel = serverCheck.channel || payload.channel;
+        verifiedMode = serverCheck.mode || payload.mode;
+      } else if (expectedAmount > 0 && Math.abs(Number(payload.amount || 0) - expectedAmount) > 0.01) {
+        showQRToast('Payment amount does not match the order total.', 'error');
+        setChapaTargetOrder(null);
+        return;
+      }
+
+      if (isStaffCashier) {
+        await handleCashierConfirmPayment(payload.order, 'CHAPA', {
+          txRef: verifiedTxRef,
+          processorTransactionId: verifiedProcessorId,
+          channel: verifiedChannel,
+          gateway: verifiedMode,
+          currency: 'ETB'
+        });
+        setChapaTargetOrder(null);
+        return;
+      }
+
+      if (user.role === 'guest' && !auth?.currentUser) {
+        setActiveOrders(prev => prev.map(ord => ord.id === payload.order.id ? {
+          ...ord,
+          paymentStatus: PaymentStatus.SUBMITTED,
+          paymentMethod: 'CHAPA',
+          txRef: verifiedTxRef,
+          processorTransactionId: verifiedProcessorId,
+          paymentChannel: verifiedChannel,
+          currency: 'ETB'
+        } : ord));
+        showQRToast(`Chapa Sandbox verified (${verifiedTxRef}) in local demo mode.`, 'info');
+        setChapaTargetOrder(null);
+        return;
+      }
+
+      await firestore.orders.update(
+        user.organizationId,
+        payload.order.id,
+        {
+          paymentStatus: PaymentStatus.SUBMITTED,
+          paymentMethod: 'CHAPA',
+          txRef: verifiedTxRef,
+          processorTransactionId: verifiedProcessorId,
+          paymentChannel: verifiedChannel,
+          currency: 'ETB'
+        } as any,
+        user.uid || 'GUEST'
+      );
+      setActiveOrders(prev => {
+        const next = prev.map(ord => ord.id === payload.order.id ? {
+          ...ord,
+          paymentStatus: PaymentStatus.SUBMITTED,
+          paymentMethod: 'CHAPA' as const,
+          txRef: verifiedTxRef,
+          processorTransactionId: verifiedProcessorId,
+          paymentChannel: verifiedChannel,
+          currency: 'ETB'
+        } : ord);
+        if (user.role === 'guest') {
+          saveGuestSessionOrders(user.uid, next);
+        }
+        return next;
+      });
+      logAction('PAYMENT_SUBMITTED', 'Order', payload.order.id, ActionOutcome.SUCCESS, `Chapa verified (${verifiedTxRef}).`);
+      showQRToast(`Chapa payment verified (${verifiedTxRef}). Sent to cashier!`, 'success');
+    } catch (err: any) {
+      console.error('Chapa order verification/update failed:', err);
+      showQRToast(err?.message || 'Unable to verify or record Chapa order payment.', 'error');
+    } finally {
+      setChapaTargetOrder(null);
+    }
+  }, [user, hasPermission, handleCashierConfirmPayment, logAction, showQRToast]);
+
+  const handleUpdateTable = useCallback(async (updatedTable: Table) => {
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR)) {
+      showQRToast('Insufficient permissions to modify floor tables.', 'error');
+      return;
+    }
+    try {
+      await firestore.tables.update(user.organizationId, updatedTable.id, {
+        name: `Table ${updatedTable.number}`,
+        positionX: Math.round(updatedTable.x),
+        positionY: Math.round(updatedTable.y),
+        capacity: updatedTable.capacity,
+        status: updatedTable.status as any,
+        shape: updatedTable.shape as any
+      }, user.uid || 'SYSTEM');
+      logAction('TABLE_UPDATED', 'Table', updatedTable.id, ActionOutcome.SUCCESS, `Station ${updatedTable.number} reconfigured.`);
+    } catch (err: any) {
+      console.error('Failed to update table:', err);
+    }
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleCreateIngredient = useCallback(async (ing: Partial<Ingredient>) => {
+    if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to create inventory items.', 'error');
+      return;
+    }
+    try {
+      if (!ing.unit) throw new Error("Unit of measure is required for inventory.");
+      const payload = {
+        name: ing.name || 'New Ingredient',
+        description: '',
+        unitOfMeasure: ing.unit,
+        currentStock: ing.stock || 0,
+        minimumStockLevel: 10,
+        status: (ing.stock || 0) <= 0 ? 'OUT_OF_STOCK' : (ing.stock || 0) < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
+        costPerUnit: 0
+      };
+      if (ing.id) {
+        await firestore.inventory.set(user.organizationId, ing.id, payload, user.uid || 'SYSTEM');
+      } else {
+        await firestore.inventory.create(user.organizationId, payload, user.uid || 'SYSTEM');
+      }
+      logAction('INVENTORY_CREATED', 'InventoryItem', ing.id || 'NEW', ActionOutcome.SUCCESS, `Added ${ing.name} to inventory.`);
+    } catch (err) {
+      console.error('Failed to create ingredient:', err);
+    }
+  }, [user, logAction, showQRToast]);
+
+  const handleUpdateIngredient = useCallback(async (id: string, updates: Partial<Ingredient>) => {
+    if (!user?.organizationId || !hasPermission(Permission.VIEW_INVENTORY)) {
+      showQRToast('Insufficient permissions to update inventory.', 'error');
+      return;
+    }
+    try {
+      const existingIngredient = ingredients.find(i => i.id === id);
+      if (!existingIngredient) return;
+
+      const docUpdates: any = {};
+      let hasMetadataUpdates = false;
+
+      if (updates.name !== undefined) {
+        docUpdates.name = updates.name;
+        hasMetadataUpdates = true;
+      }
+      if (updates.unit !== undefined) {
+        docUpdates.unitOfMeasure = updates.unit;
+        hasMetadataUpdates = true;
+      }
+
+      if (updates.stock !== undefined) {
+        const previousStock = existingIngredient.stock || 0;
+        const requestedStock = updates.stock;
+        const delta = requestedStock - previousStock;
+        
+        if (delta !== 0) {
+          await firestore.inventory.adjustStock(
+            user.organizationId,
+            id,
+            delta,
+            'Manual Adjustment',
+            user.uid || 'SYSTEM'
+          );
+        }
+        
+        const newStatus = requestedStock <= 0 ? 'OUT_OF_STOCK' : requestedStock < 10 ? 'LOW_STOCK' : 'IN_STOCK';
+        docUpdates.status = newStatus;
+        hasMetadataUpdates = true;
+      }
+
+      if (hasMetadataUpdates) {
+        await firestore.inventory.update(user.organizationId, id, docUpdates, user.uid || 'SYSTEM');
+      }
+    } catch (err) {
+      console.error('Failed to update ingredient:', err);
+    }
+  }, [user, hasPermission, ingredients, showQRToast]);
+
+  const handleDeleteIngredient = useCallback(async (id: string) => {
+    if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to delete inventory items.', 'error');
+      return;
+    }
+    try {
+      await firestore.inventory.softDelete(user.organizationId, id, user.uid || 'SYSTEM');
+      logAction('INVENTORY_DELETED', 'InventoryItem', id, ActionOutcome.SUCCESS, 'Removed ingredient.');
+    } catch (err) {
+      console.error('Failed to delete ingredient:', err);
+    }
+  }, [user, logAction, showQRToast]);
+
+  const handleUpdateRole = useCallback(async (newRole: RoleDefinition) => {
+    if (!user?.organizationId || !user?.uid) return;
+    if (!hasPermission(Permission.MANAGE_ROLES) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      showQRToast('Only Owner or System Administrator can modify authority protocols.', 'error');
+      return;
+    }
+    if ((String(newRole.id) === 'system_admin' || String(newRole.id) === 'super_admin') && user.role !== 'system_admin') {
+      showQRToast('Only System Administrator can modify the system_admin protocol.', 'error');
+      return;
+    }
+    setRoleDefinitions(prev => {
+        const index = prev.findIndex(r => r.id === newRole.id);
+        if (index !== -1) {
+            const updated = [...prev];
+            updated[index] = newRole;
+            return updated;
+        }
+        return [...prev, newRole];
+    });
+    try {
+      await firestore.roleDefinitions.set(
+        user.organizationId,
+        String(newRole.id),
+        {
+          name: newRole.name,
+          permissions: newRole.permissions.map(p => String(p)),
+          isSystem: Boolean(newRole.isSystem)
+        },
+        user.uid
+      );
+      logAction('ROLE_DEFINITION_MODIFIED', 'RoleDefinition', String(newRole.id), ActionOutcome.SUCCESS, `Authority protocol '${newRole.name}' adjusted.`);
+      showQRToast(`Authority protocol '${newRole.name}' saved.`, 'success');
+    } catch (err: any) {
+      console.error('Failed to persist role definition:', err);
+      showQRToast(err?.message || 'Failed to save authority protocol.', 'error');
+    }
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleDeleteRole = useCallback(async (roleId: string) => {
+    if (!user?.organizationId || !user?.uid) return;
+    if (!hasPermission(Permission.MANAGE_ROLES) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      showQRToast('Only Owner or System Administrator can remove authority protocols.', 'error');
+      return;
+    }
+    if ((String(roleId) === 'system_admin' || String(roleId) === 'super_admin') && user.role !== 'system_admin') {
+      showQRToast('Only System Administrator can remove the system_admin protocol.', 'error');
+      return;
+    }
+    setRoleDefinitions(prev => prev.filter(r => r.id !== roleId));
+    try {
+      await firestore.roleDefinitions.softDelete(user.organizationId, roleId, user.uid);
+      logAction('ROLE_DEFINITION_REMOVED', 'RoleDefinition', roleId, ActionOutcome.SUCCESS, 'Authority protocol decommissioned.');
+      showQRToast('Authority protocol removed.', 'info');
+    } catch (err: any) {
+      console.error('Failed to delete role definition:', err);
+      showQRToast(err?.message || 'Failed to delete authority protocol.', 'error');
+    }
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleAddTask = useCallback(async (taskInput: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'createdByCode'>) => {
+    if (!user?.organizationId || !user?.uid) return;
+    const tempId = `task_${Date.now()}`;
+    const now = Date.now();
+    const createdByCode = user.staffCode || user.name || 'SYSTEM';
+    setTasks(prev => [{ ...taskInput, id: tempId, createdAt: now, updatedAt: now, createdByCode }, ...prev]);
+    try {
+      await firestore.tasks.create(
+        user.organizationId,
+        {
+          title: taskInput.title,
+          description: taskInput.description,
+          priority: taskInput.priority,
+          status: taskInput.status,
+          assignedToCode: taskInput.assignedToCode || '',
+          assignedToName: taskInput.assignedToName || '',
+          createdByCode
+        },
+        user.uid
+      );
+      logAction('TASK_CREATED', 'Task', tempId, ActionOutcome.SUCCESS, `Created task: ${taskInput.title}`);
+    } catch (err: any) {
+      console.error('Failed to create task:', err);
+      showQRToast(err?.message || 'Failed to save task.', 'error');
+    }
+  }, [user, logAction, showQRToast]);
+
+  const handleUpdateTask = useCallback(async (updatedTask: Task) => {
+    if (!user?.organizationId || !user?.uid) return;
+    setTasks(prev => prev.map(task => task.id === updatedTask.id ? { ...updatedTask, updatedAt: Date.now() } : task));
+    try {
+      await firestore.tasks.update(
+        user.organizationId,
+        updatedTask.id,
+        {
+          title: updatedTask.title,
+          description: updatedTask.description,
+          priority: updatedTask.priority,
+          status: updatedTask.status,
+          assignedToCode: updatedTask.assignedToCode || '',
+          assignedToName: updatedTask.assignedToName || ''
+        },
+        user.uid
+      );
+      logAction('TASK_UPDATED', 'Task', updatedTask.id, ActionOutcome.SUCCESS, `Updated task: ${updatedTask.title} (${updatedTask.status})`);
+    } catch (err: any) {
+      console.error('Failed to update task:', err);
+      showQRToast(err?.message || 'Failed to update task.', 'error');
+    }
+  }, [user, logAction, showQRToast]);
+
+  const handleDeleteTask = useCallback(async (taskId: string) => {
+    if (!user?.organizationId || !user?.uid) return;
+    setTasks(prev => prev.filter(t => t.id !== taskId));
+    try {
+      await firestore.tasks.softDelete(user.organizationId, taskId, user.uid);
+      logAction('TASK_DELETED', 'Task', taskId, ActionOutcome.SUCCESS, 'Task removed.');
+    } catch (err: any) {
+      console.error('Failed to delete task:', err);
+      showQRToast(err?.message || 'Failed to delete task.', 'error');
+    }
+  }, [user, logAction, showQRToast]);
+
+  const handleAddMenuItems = useCallback(async (items: Partial<MenuItem>[]) => {
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
+      showQRToast('Insufficient permissions to add menu items.', 'error');
+      return;
+    }
+    try {
+      const newDocs = items.map((item, idx) => ({
+        id: `item_digitized_${Date.now()}_${idx}`,
+        categoryId: item.categoryId || 'cat_1',
+        name: item.name || 'Unknown Item',
+        description: item.description || '',
+        price: item.price || 0,
+        imageUrl: item.image || 'https://picsum.photos/200/200?random=' + Math.floor(Math.random() * 100),
+        status: 'AVAILABLE' as const,
+        options: (item.options || []).map((o, i) => {
+          const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
+          return {
+            id: `opt_${Date.now()}_${i}`,
+            name: o.name,
+            priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
+            isAvailable: true
+          };
+        }),
+        sortOrder: 0,
+        visible_to_guest: true
+      }));
+      await firestore.menuItems.batchSet(user.organizationId, newDocs as any, user.uid || 'SYSTEM');
+      logAction('MENU_DIGITIZED', 'MenuItem', 'MULTIPLE', ActionOutcome.SUCCESS, `Successfully ingested ${items.length} digitized entries.`);
+    } catch (err) {
+      console.error('Failed to ingest digitized menu:', err);
+    }
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleToggleAvailability = useCallback(async (id: string) => {
+      if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
+        showQRToast('Insufficient permissions to modify menu availability.', 'error');
+        return;
+      }
+      const item = menu.find(m => m.id === id);
+      if (item) {
+          const newStatus = item.status === MenuItemStatus.AVAILABLE ? 'UNAVAILABLE' : 'AVAILABLE';
+          await firestore.menuItems.update(user.organizationId, id, { status: newStatus }, user.uid || 'SYSTEM');
+      }
+  }, [menu, user, hasPermission, showQRToast]);
+
+  const handleToggleGuestVisibility = useCallback(async (id: string) => {
+      if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
+        showQRToast('Insufficient permissions to modify guest visibility.', 'error');
+        return;
+      }
+      const item = menu.find(m => m.id === id);
+      if (item) {
+          await firestore.menuItems.update(user.organizationId, id, { visible_to_guest: !item.visible_to_guest }, user.uid || 'SYSTEM');
+      }
+  }, [menu, user, hasPermission, showQRToast]);
+
+  const handleUpdateStaffStatus = useCallback(async (staffId: string, status: UserStatus) => {
+    if (!user?.organizationId || !staffId) return;
+    if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      showQRToast('Only Owner or System Administrator can modify staff status.', 'error');
+      return;
+    }
+    if (staffId === user.uid) {
+      showQRToast('Cannot modify status of your own active session.', 'error');
+      return;
+    }
+
+    const performedBy = user.uid || 'SYSTEM';
+    let updatedViaFunction = false;
+
+    if (functions) {
+      try {
+        const callUpdateStatus = httpsCallable(functions, 'updateStaffStatus');
+        await callUpdateStatus({
+          organizationId: user.organizationId,
+          staffId,
+          status
+        });
+        updatedViaFunction = true;
+      } catch (fnErr: any) {
+        const errCode = String(fnErr?.code || '');
+        const errMessage = String(fnErr?.message || '');
+        const isNotDeployed =
+          errCode === 'functions/not-found' ||
+          errCode === 'functions/unimplemented' ||
+          errCode === 'functions/unavailable' ||
+          (errCode === 'functions/internal' && (!errMessage || errMessage === 'internal') && fnErr?.details === undefined);
+        if (!isNotDeployed) {
+          console.error('updateStaffStatus Cloud Function rejected:', fnErr);
+          showQRToast(fnErr?.message || 'Permission denied updating staff status.', 'error');
+          return;
+        }
+        console.warn('[Staff] updateStaffStatus Cloud Function unavailable (not deployed or unreachable), falling back to Firestore:', errCode);
+      }
+    }
+
+    if (!updatedViaFunction) {
+      try {
+        await firestore.staff.update(user.organizationId, staffId, { status: status as any }, performedBy);
+
+        const membershipId = `${user.organizationId}_${staffId}`;
+        try {
+          const existingMembership = await firestore.memberships.getById(membershipId);
+          if (existingMembership) {
+            await firestore.memberships.update(membershipId, { status }, performedBy);
+          }
+        } catch (memErr) {
+          console.warn('Failed to sync membership status:', memErr);
+        }
+
+        if (user.role === 'system_admin') {
+          try {
+            await firestore.users.update(staffId, { status } as any, performedBy);
+          } catch (userErr) {
+            console.warn('Failed to sync global user status:', userErr);
+          }
+        }
+
+        logAction('STAFF_STATUS_UPDATED', 'User', staffId, ActionOutcome.SUCCESS, `Account status shifted to ${status}.`);
+      } catch (err: any) {
+        console.error('Failed to update staff status:', err);
+        showQRToast(err?.message || 'Failed to update staff status.', 'error');
+        return;
+      }
+    }
+
+    showQRToast(`Staff status updated to ${status.replace(/_/g, ' ')}.`, 'success');
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleUpdateStaffRole = useCallback(async (staffId: string, newRole: Role) => {
+    if (!user?.organizationId || !staffId || !newRole) return;
+    if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      showQRToast('Only Owner or System Administrator can update staff roles.', 'error');
+      return;
+    }
+    if (staffId === user.uid) {
+      showQRToast('Cannot modify role of your own active session.', 'error');
+      return;
+    }
+
+    const normalizedRole = String(newRole).toLowerCase() as Role;
+    if (user.role !== 'system_admin') {
+      if (normalizedRole === 'system_admin') {
+        showQRToast('Only a System Administrator can assign system_admin.', 'error');
+        return;
+      }
+      if (user.role === 'manager' && normalizedRole === 'owner') {
+        showQRToast('Managers cannot elevate staff to Owner.', 'error');
+        return;
+      }
+    }
+
+    const performedBy = user.uid || 'SYSTEM';
+    let updatedViaFunction = false;
+
+    if (functions) {
+      try {
+        const callUpdateRole = httpsCallable(functions, 'updateStaffRole');
+        await callUpdateRole({
+          organizationId: user.organizationId,
+          staffId,
+          role: normalizedRole
+        });
+        updatedViaFunction = true;
+      } catch (fnErr: any) {
+        const errCode = String(fnErr?.code || '');
+        const errMessage = String(fnErr?.message || '');
+        const isNotDeployed =
+          errCode === 'functions/not-found' ||
+          errCode === 'functions/unimplemented' ||
+          errCode === 'functions/unavailable' ||
+          (errCode === 'functions/internal' && (!errMessage || errMessage === 'internal') && fnErr?.details === undefined);
+        if (!isNotDeployed) {
+          console.error('updateStaffRole Cloud Function rejected:', fnErr);
+          showQRToast(fnErr?.message || 'Permission denied updating staff role.', 'error');
+          return;
+        }
+        console.warn('[Staff] updateStaffRole Cloud Function unavailable (not deployed or unreachable), falling back to Firestore:', errCode);
+      }
+    }
+
+    if (!updatedViaFunction) {
+      try {
+        await firestore.staff.update(user.organizationId, staffId, { role: normalizedRole as any }, performedBy);
+
+        const membershipId = `${user.organizationId}_${staffId}`;
+        try {
+          const existingMembership = await firestore.memberships.getById(membershipId);
+          if (existingMembership) {
+            await firestore.memberships.update(membershipId, { role: normalizedRole }, performedBy);
+          }
+        } catch (memErr) {
+          console.warn('Failed to sync membership role:', memErr);
+        }
+
+        if (user.role === 'system_admin') {
+          try {
+            await firestore.users.update(staffId, {
+              role: normalizedRole,
+              globalRole: normalizedRole === 'system_admin' ? 'system_admin' : 'USER'
+            } as any, performedBy);
+          } catch (userErr) {
+            console.warn('Failed to sync global user role:', userErr);
+          }
+        }
+
+        logAction('STAFF_ROLE_UPDATED', 'User', staffId, ActionOutcome.SUCCESS, `Assigned role updated to ${normalizedRole}.`);
+      } catch (err: any) {
+        console.error('Failed to update staff role:', err);
+        showQRToast(err?.message || 'Failed to update staff role.', 'error');
+        return;
+      }
+    }
+
+    showQRToast(`Staff role updated to ${normalizedRole}.`, 'success');
+  }, [user, logAction, showQRToast]);
+
+  const handleCheckInShift = useCallback(async (params: {
+    stationName: string;
+    drawerEnabled: boolean;
+    openingFloat: number;
+    notes: string;
+  }) => {
+    if (!user?.organizationId || !user?.uid || user.role === 'guest') {
+      throw new Error('Staff authentication required to check in.');
+    }
+    if (activeUserShift) {
+      throw new Error('You already have an active shift open.');
+    }
+
+    const now = Date.now();
+    const cleanFloat = params.drawerEnabled ? Math.max(0, Number(params.openingFloat || 0)) : 0;
+    const cleanStation = params.stationName.trim() || 'Main Terminal';
+    const cleanNotes = params.notes.trim();
+
+    const docPayload: Record<string, any> = {
+      staffId: user.uid,
+      staffName: user.name || 'Staff Member',
+      role: String(user.role),
+      stationName: cleanStation,
+      drawerEnabled: Boolean(params.drawerEnabled),
+      status: 'ACTIVE',
+      checkInAt: now,
+      totalBreakMs: 0,
+      openingFloat: cleanFloat,
+      cashSalesTotal: 0,
+      adjustments: [],
+      expectedCash: cleanFloat
+    };
+    if (user.staffCode) docPayload.staffCode = user.staffCode;
+    if (cleanNotes) docPayload.notes = cleanNotes;
+
+    let createdId = `local_shift_${now}`;
+    if (!shiftWriteBlockedRef.current && auth?.currentUser) {
+      try {
+        const created = await firestore.shifts.create(
+          user.organizationId,
+          docPayload as any,
+          user.uid,
+          { silentOnPermissionDenied: true }
+        );
+        if (created?.id) createdId = created.id;
+      } catch (err: any) {
+        if (
+          (err as any)?.code === 'permission-denied' ||
+          String(err?.message || '').includes('Missing or insufficient permissions')
+        ) {
+          shiftWriteBlockedRef.current = true;
+          console.warn('[Shift] Firestore write blocked, using local session fallback:', err?.message || err);
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const newRecord: ShiftRecord = {
+      id: createdId,
+      organizationId: user.organizationId,
+      staffId: user.uid,
+      staffName: user.name || 'Staff Member',
+      staffCode: user.staffCode,
+      role: user.role,
+      stationName: cleanStation,
+      drawerEnabled: Boolean(params.drawerEnabled),
+      status: ShiftStatus.ACTIVE,
+      checkInAt: now,
+      breakStartedAt: null,
+      totalBreakMs: 0,
+      openingFloat: cleanFloat,
+      cashSalesTotal: 0,
+      adjustments: [],
+      expectedCash: cleanFloat,
+      notes: cleanNotes || undefined
+    };
+
+    setShifts(prev => {
+      const next = prev.some(s => s.id === createdId)
+        ? prev.map(s => (s.id === createdId ? newRecord : s))
+        : [newRecord, ...prev];
+      saveSessionShifts(user.organizationId, user.uid, next);
+      return next;
+    });
+
+    logAction(
+      'STAFF_CHECK_IN',
+      'Shift',
+      createdId,
+      ActionOutcome.SUCCESS,
+      `Checked in at ${cleanStation}${params.drawerEnabled ? ` (Float ETB ${cleanFloat.toFixed(2)})` : ''}.`
+    );
+    showQRToast(`Checked in at ${cleanStation}.`, 'success');
+  }, [user, activeUserShift, logAction, showQRToast]);
+
+  const handleToggleShiftBreak = useCallback(async (shift: ShiftRecord) => {
+    if (!user?.organizationId || !user?.uid) return;
+    const now = Date.now();
+    const isResuming = shift.status === ShiftStatus.ON_BREAK;
+    const addedBreakMs = isResuming && shift.breakStartedAt ? Math.max(0, now - shift.breakStartedAt) : 0;
+    const nextTotalBreakMs = Number(shift.totalBreakMs || 0) + addedBreakMs;
+    const nextStatus = isResuming ? ShiftStatus.ACTIVE : ShiftStatus.ON_BREAK;
+    const nextBreakStartedAt = isResuming ? null : now;
+
+    setShifts(prev => {
+      const next = prev.map(s =>
+        s.id === shift.id
+          ? { ...s, status: nextStatus, totalBreakMs: nextTotalBreakMs, breakStartedAt: nextBreakStartedAt }
+          : s
+      );
+      saveSessionShifts(user.organizationId, user.uid, next);
+      return next;
+    });
+
+    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+      try {
+        await firestore.shifts.update(
+          user.organizationId,
+          shift.id,
+          { status: nextStatus, totalBreakMs: nextTotalBreakMs, breakStartedAt: nextBreakStartedAt },
+          user.uid,
+          { silentOnPermissionDenied: true }
+        );
+      } catch (err: any) {
+        if ((err as any)?.code === 'permission-denied') {
+          shiftWriteBlockedRef.current = true;
+        } else {
+          console.warn('[Shift] Break status sync failed:', err?.message || err);
+        }
+      }
+    }
+
+    logAction(
+      'STAFF_BREAK_TOGGLED',
+      'Shift',
+      shift.id,
+      ActionOutcome.SUCCESS,
+      isResuming ? 'Resumed shift from break.' : 'Started shift break.'
+    );
+    showQRToast(isResuming ? 'Shift resumed.' : 'Break started.', 'info');
+  }, [user, logAction, showQRToast]);
+
+  const handleAddDrawerAdjustment = useCallback(async (
+    shift: ShiftRecord,
+    adjustment: { type: 'CASH_IN' | 'CASH_OUT' | 'SAFE_DROP'; amount: number; reason: string }
+  ) => {
+    if (!user?.organizationId || !user?.uid) return;
+    const now = Date.now();
+    const newAdj: CashDrawerAdjustment = {
+      id: `adj_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      type: adjustment.type,
+      amount: Number(adjustment.amount),
+      reason: adjustment.reason.trim(),
+      timestamp: now,
+      recordedBy: user.name || user.uid
+    };
+    const nextAdjustments = [newAdj, ...(shift.adjustments || [])].slice(0, 100);
+    const nextExpectedCash = Math.max(
+      0,
+      Number(shift.openingFloat || 0) +
+        Number(shift.cashSalesTotal || 0) +
+        computeNetAdjustments(nextAdjustments)
+    );
+
+    setShifts(prev => {
+      const next = prev.map(s =>
+        s.id === shift.id
+          ? { ...s, adjustments: nextAdjustments, expectedCash: nextExpectedCash }
+          : s
+      );
+      saveSessionShifts(user.organizationId, user.uid, next);
+      return next;
+    });
+
+    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+      try {
+        await firestore.shifts.update(
+          user.organizationId,
+          shift.id,
+          { adjustments: nextAdjustments, expectedCash: nextExpectedCash },
+          user.uid,
+          { silentOnPermissionDenied: true }
+        );
+      } catch (err: any) {
+        if ((err as any)?.code === 'permission-denied') {
+          shiftWriteBlockedRef.current = true;
+        } else {
+          console.warn('[Shift] Drawer adjustment sync failed:', err?.message || err);
+        }
+      }
+    }
+
+    logAction(
+      'DRAWER_ADJUSTED',
+      'Shift',
+      shift.id,
+      ActionOutcome.SUCCESS,
+      `${adjustment.type} ETB ${Number(adjustment.amount).toFixed(2)} (${adjustment.reason.trim()}).`
+    );
+    showQRToast('Cash drawer entry recorded.', 'success');
+  }, [user, logAction, showQRToast]);
+
+  const closeShiftInternal = useCallback(async (
+    shift: ShiftRecord,
+    targetStatus: ShiftStatus.COMPLETED | ShiftStatus.FORCE_CLOSED,
+    params: { closingCash?: number; notes?: string }
+  ) => {
+    if (!user?.organizationId || !user?.uid) return;
+    const now = Date.now();
+    const ongoingBreakMs =
+      shift.status === ShiftStatus.ON_BREAK && shift.breakStartedAt
+        ? Math.max(0, now - shift.breakStartedAt)
+        : 0;
+    const finalTotalBreakMs = Number(shift.totalBreakMs || 0) + ongoingBreakMs;
+    const finalExpectedCash = Math.max(
+      0,
+      Number(shift.openingFloat || 0) +
+        Number(shift.cashSalesTotal || 0) +
+        computeNetAdjustments(shift.adjustments || [])
+    );
+
+    const updates: Record<string, any> = {
+      status: targetStatus,
+      checkOutAt: now,
+      breakStartedAt: null,
+      totalBreakMs: finalTotalBreakMs,
+      expectedCash: finalExpectedCash,
+      closedBy: user.uid,
+      closedByName: user.name || 'Staff Member'
+    };
+
+    if (shift.drawerEnabled) {
+      const counted = Math.max(
+        0,
+        typeof params.closingCash === 'number' ? params.closingCash : finalExpectedCash
+      );
+      updates.closingCash = counted;
+      updates.cashVariance = Number((counted - finalExpectedCash).toFixed(2));
+    }
+
+    const mergedNotes = params.notes?.trim()
+      ? shift.notes
+        ? `${shift.notes} | Close: ${params.notes.trim()}`
+        : params.notes.trim()
+      : shift.notes;
+    if (mergedNotes) {
+      updates.notes = mergedNotes.slice(0, 500);
+    }
+
+    setShifts(prev => {
+      const next = prev.map(s => (s.id === shift.id ? { ...s, ...updates } : s));
+      saveSessionShifts(user.organizationId, user.uid, next);
+      return next;
+    });
+
+    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+      try {
+        await firestore.shifts.update(
+          user.organizationId,
+          shift.id,
+          updates as any,
+          user.uid,
+          { silentOnPermissionDenied: true }
+        );
+      } catch (err: any) {
+        if ((err as any)?.code === 'permission-denied') {
+          shiftWriteBlockedRef.current = true;
+        } else {
+          console.warn('[Shift] Check-out sync failed:', err?.message || err);
+        }
+      }
+    }
+
+    logAction(
+      targetStatus === ShiftStatus.FORCE_CLOSED ? 'SHIFT_FORCE_CLOSED' : 'STAFF_CHECK_OUT',
+      'Shift',
+      shift.id,
+      ActionOutcome.SUCCESS,
+      `${shift.staffName} shift closed${
+        shift.drawerEnabled && typeof updates.cashVariance === 'number'
+          ? ` (Variance ETB ${updates.cashVariance.toFixed(2)})`
+          : ''
+      }.`
+    );
+    showQRToast(
+      targetStatus === ShiftStatus.FORCE_CLOSED
+        ? `Force-closed shift for ${shift.staffName}.`
+        : 'Checked out and finalized shift.',
+      'success'
+    );
+  }, [user, logAction, showQRToast]);
+
+  const handleCheckOutShift = useCallback(async (
+    shift: ShiftRecord,
+    params: { closingCash?: number; notes: string }
+  ) => {
+    await closeShiftInternal(shift, ShiftStatus.COMPLETED, params);
+    setIsShiftModalOpen(false);
+  }, [closeShiftInternal]);
+
+  const handleForceCloseShift = useCallback(async (
+    shift: ShiftRecord,
+    closingCash?: number,
+    notes?: string
+  ) => {
+    await closeShiftInternal(shift, ShiftStatus.FORCE_CLOSED, {
+      closingCash,
+      notes: notes || `Force-closed by ${user?.name || 'Supervisor'}`
+    });
+  }, [closeShiftInternal, user?.name]);
+
+  const toggleTheme = () => setTheme(prev => prev === 'light' ? 'dark' : 'light');
+
+  const { isSuperAdmin } = useRole(user?.role);
+
+    if (!systemConfig) {
+      if (initTimeout) {
+         return (
+           <div className="flex flex-col min-h-[100dvh] items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4 sm:p-6">
+             <i className="fas fa-exclamation-triangle text-amber-500 text-5xl mb-4"></i>
+             <h2 className="text-2xl font-bold mb-2">System Load Timeout</h2>
+             <p className="text-slate-500 mb-6 max-w-md text-center">The application took too long to load configuration. This may be due to network issues.</p>
+             <div className="flex flex-wrap justify-center gap-3">
+                 <button onClick={() => setInitTimeout(false)} className="h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold whitespace-nowrap shrink-0">Continue Waiting</button>
+                 <button onClick={() => window.location.reload()} className="h-10 px-4 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Reload System</button>
+                 <button onClick={authLogout} className="h-10 px-4 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Sign Out</button>
+             </div>
+           </div>
+         );
+      }
+      return (
+        <div className="flex min-h-[100dvh] items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4">
+          <div className="text-center">
+            <i className="fas fa-spinner fa-spin text-4xl text-brand-500 mb-4"></i>
+            <h2 className="text-xl font-bold">Initializing System...</h2>
+          </div>
+        </div>
+      );
+    }
+
+    if (!systemConfig.initialized) {
+      return <InitializationBlocker isSuperAdmin={isSuperAdmin} />;
+    }
+
+  if (isTerminating) {
+    return (
+      <div className="fixed inset-0 z-[5000] bg-slate-950 flex flex-col items-center justify-center animate-in fade-in duration-500">
+        <div className="w-16 h-16 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-8 shadow-glow"></div>
+        <h2 className="text-white font-black uppercase tracking-[0.4em] text-xs">Purging Protocol State</h2>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`h-[100dvh] w-full flex overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0a120e] text-[#f0f5f1]' : 'bg-[#f4f7f4] text-[#0e1a13]'}`}>
+      {user && (
+        <Sidebar 
+          user={user} activeView={activeView} onChangeView={setActiveView} 
+          onLogout={() => setIsLogoutModalOpen(true)} onResetSession={() => setIsLogoutModalOpen(true)}
+          isCollapsed={isSidebarCollapsed} onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+          isMobileOpen={isMobileSidebarOpen} onMobileClose={() => setIsMobileSidebarOpen(false)}
+          roleDefinitions={roleDefinitions}
+          badges={badges}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          activeShift={activeUserShift}
+          onOpenShiftModal={() => setIsShiftModalOpen(true)}
+          organizationPlan={orgProfile?.plan || 'PRO'}
+        />
+      )}
+
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      {/* Compact 48px Top Header Bar */}
+      {user && (
+        <header className="h-12 shrink-0 px-2.5 sm:px-3 md:px-4 bg-white dark:bg-[#0f1b15] border-b border-border flex items-center justify-between gap-2 z-30">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden h-9 w-9 sm:h-8 sm:w-8 rounded-lg bg-slate-100 dark:bg-[#1a2c23] border border-border flex items-center justify-center text-slate-900 dark:text-slate-100 shrink-0 hover:bg-slate-200 dark:hover:bg-[#233a2e] cursor-pointer"
+            >
+              <i className="fas fa-bars text-xs"></i>
+            </button>
+            <h1 className="text-sm sm:text-base font-semibold tracking-tight text-[#0e1a13] dark:text-white truncate">
+              {activeView === 'POS' && 'Terminal'}
+              {activeView === 'KDS' && 'Kitchen Display'}
+              {activeView === 'CUSTOMER' && RESTAURANT_NAME}
+              {activeView === 'PROFILE' && 'User Profile'}
+              {activeView === 'MAP_OVERLAY' && 'Floor Map'}
+              {activeView === 'ADMIN_FLOOR' && 'Floor Monitor'}
+              {activeView === 'ADMIN_SALES' && 'Sales Analytics'}
+              {activeView === 'ADMIN_INVENTORY' && 'Inventory'}
+              {activeView === 'ADMIN_MENU' && 'Menu Catalogue'}
+              {activeView === 'ADMIN_AUDIT' && 'Audit Trail'}
+              {activeView === 'ADMIN_FEEDBACK' && 'Guest Insights'}
+              {activeView === 'ADMIN_RESERVATIONS' && 'Reservations'}
+              {activeView === 'ADMIN_STAFF' && 'Staff Directory'}
+              {activeView === 'ADMIN_APPROVALS' && 'Approvals'}
+              {activeView === 'ADMIN_ROLES' && 'Authority Matrix'}
+              {activeView === 'ADMIN_TASKS' && 'Task Board'}
+              {activeView === 'ADMIN_BILLING' && 'Billing & Plans'}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canAccessView('POS', user) && (
+              <button
+                type="button"
+                onClick={() => setActiveView('POS')}
+                aria-label="Order"
+                title="Order"
+                className={`h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                  activeView === 'POS'
+                    ? 'bg-brand-600 text-white border-brand-700 dark:bg-[#84cc16] dark:text-[#0a140d] dark:border-[#65a30d]'
+                    : 'bg-white dark:bg-[#15241d] text-slate-900 dark:text-slate-100 border-border hover:border-brand-600 dark:hover:border-[#84cc16]'
+                }`}
+              >
+                <i className="fas fa-cash-register text-xs"></i>
+                <span className="hidden sm:inline">Order</span>
+                {(badges.pendingApprovals + badges.pendingPayments) > 0 && (
+                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums leading-none ${
+                    activeView === 'POS' ? 'bg-white text-brand-700 dark:bg-[#0a140d] dark:text-[#84cc16]' : 'bg-amber-700 text-white'
+                  }`}>
+                    {badges.pendingApprovals + badges.pendingPayments}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {canAccessView('ADMIN_APPROVALS', user) && (
+              <button
+                type="button"
+                onClick={() => setActiveView('ADMIN_APPROVALS')}
+                aria-label="Approve"
+                title="Approve"
+                className={`h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                  activeView === 'ADMIN_APPROVALS'
+                    ? 'bg-brand-600 text-white border-brand-700 dark:bg-[#84cc16] dark:text-[#0a140d] dark:border-[#65a30d]'
+                    : 'bg-white dark:bg-[#15241d] text-slate-900 dark:text-slate-100 border-border hover:border-brand-600 dark:hover:border-[#84cc16]'
+                }`}
+              >
+                <i className="fas fa-user-check text-xs"></i>
+                <span className="hidden sm:inline">Approve</span>
+                {badges.pendingStaff > 0 && (
+                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums leading-none ${
+                    activeView === 'ADMIN_APPROVALS' ? 'bg-white text-brand-700 dark:bg-[#0a140d] dark:text-[#84cc16]' : 'bg-red-700 text-white'
+                  }`}>
+                    {badges.pendingStaff}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {activeView !== 'KDS' && (
+              <button
+                type="button"
+                onClick={() => setIsAssistantOpen(true)}
+                aria-label="Open menu assistant"
+                title="Menu Assistant"
+                className="h-9 w-9 sm:h-8 sm:w-8 rounded-lg border border-border bg-white dark:bg-[#15241d] text-brand-700 dark:text-[#bef264] hover:border-brand-600 dark:hover:border-[#84cc16] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <i className="fas fa-wand-magic-sparkles text-xs"></i>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="hidden sm:inline-flex h-8 w-8 rounded-lg border border-border bg-white dark:bg-[#15241d] text-slate-800 dark:text-slate-100 hover:border-brand-600 dark:hover:border-[#84cc16] items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              <i className={`fas ${theme === 'dark' ? 'fa-sun text-amber-300' : 'fa-moon text-brand-700'} text-xs`}></i>
+            </button>
+          </div>
+        </header>
+      )}
+
+      <main className={user ? 'flex-1 min-w-0 min-h-0 overflow-y-auto p-2.5 sm:p-3 md:p-4' : 'flex-1 min-w-0 min-h-0 overflow-y-auto'}>
+         {isAuthLoading ? (
+            <div className="flex bg-slate-950 min-h-full items-center justify-center">
+              <i className="fas fa-circle-notch fa-spin text-3xl text-brand-500"></i>
+            </div>
+         ) : authError ? (
+           <div className="flex min-h-full items-center justify-center text-center p-4 sm:p-8 overflow-y-auto">
+             <div className="bg-rose-50 dark:bg-rose-950/80 p-5 sm:p-8 rounded-2xl border border-rose-200 dark:border-rose-900 max-w-lg w-full shadow-2xl">
+               <i className="fas fa-shield-halved text-4xl text-rose-500 mb-4"></i>
+               <h3 className="text-xl font-bold text-rose-700 dark:text-rose-400 mb-2">Authorization Failure</h3>
+               <p className="text-slate-600 dark:text-slate-300 text-sm mx-auto mb-4">
+                 {authError.message}
+               </p>
+               {authError.email && (
+                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-6">
+                   Signed in as: {authError.email}
+                 </p>
+               )}
+
+               {authError.type === 'profile' && (
+                 <div className="mb-6 p-5 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-left space-y-3">
+                   <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                     <i className="fas fa-crown text-amber-500"></i>
+                     <span>First-Time System Admin Setup</span>
+                   </div>
+                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                     Setting up a fresh workspace? If no System Administrator has been initialized yet, you can claim initial root access for this account.
+                   </p>
+                   {bootstrapError && (
+                     <div className="p-3 rounded-xl bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                       {bootstrapError}
+                     </div>
+                   )}
+                   <div className="space-y-1.5">
+                     <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                       Organization / Restaurant Name
+                     </label>
+                     <input
+                       type="text"
+                       value={bootstrapOrgName}
+                       onChange={(e) => setBootstrapOrgName(e.target.value)}
+                       placeholder="e.g. IRSW Main Branch"
+                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white outline-none focus:border-brand-500"
+                     />
+                   </div>
+                   <button
+                     type="button"
+                     disabled={isBootstrappingAdmin}
+                     onClick={async () => {
+                       setBootstrapError(null);
+                       setIsBootstrappingAdmin(true);
+                       try {
+                         await bootstrapSystemAdmin(bootstrapOrgName, authError.displayName || undefined);
+                         showQRToast('System Administrator initialized.', 'success');
+                       } catch (err: any) {
+                         const msg = err?.message || 'Unable to initialize System Administrator.';
+                         setBootstrapError(msg);
+                       } finally {
+                         setIsBootstrappingAdmin(false);
+                       }
+                     }}
+                     className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-brand-600 text-white text-xs font-bold uppercase tracking-wider hover:opacity-90 transition-all disabled:opacity-50"
+                   >
+                     {isBootstrappingAdmin ? 'Initializing System Admin...' : 'Initialize as System Admin'}
+                   </button>
+                 </div>
+               )}
+
+               <div className="flex flex-wrap gap-3 justify-center">
+                 <button onClick={retryInit} className="h-10 px-5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all hover:bg-slate-300 dark:hover:bg-slate-700 active:scale-95">Retry</button>
+                 <button onClick={authLogout} className="h-10 px-5 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0 transition-all hover:bg-rose-700 border border-transparent active:scale-95">Sign Out</button>
+               </div>
+             </div>
+           </div>
+         ) : user === undefined ? (
+           <div className="flex min-h-full items-center justify-center text-center p-4 sm:p-8">
+             <div className="bg-rose-50 dark:bg-rose-950 p-6 sm:p-8 rounded-2xl border border-rose-200 dark:border-rose-900 max-w-md w-full">
+               <i className="fas fa-ghost text-4xl text-rose-500 mb-4"></i>
+               <h3 className="text-xl font-bold text-rose-700 dark:text-rose-400 mb-2">Session Error</h3>
+               <p className="text-slate-600 dark:text-slate-400 text-sm max-w-sm mx-auto">
+                 User state has become corrupted or undefined. Please restart the sequence.
+               </p>
+               <button onClick={() => window.location.reload()} className="mt-6 h-10 px-5 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap">Restart</button>
+             </div>
+           </div>
+         ) : !user ? (
+           <LoginScreen />
+         ) : (categoriesLoading || menuLoading || ordersLoading) ? (
+            <div className="flex bg-slate-950 min-h-full items-center justify-center p-4">
+              <div className="text-center">
+                <i className="fas fa-circle-notch fa-spin text-3xl text-brand-500 mb-4"></i>
+                <p className="text-slate-400 font-medium">Syncing data...</p>
               </div>
             </div>
-          ))}
-        </div>
+         ) : (categoriesError || menuError || ordersError) ? (
+            <div className="flex bg-slate-950 min-h-full items-center justify-center text-center p-4 sm:p-8">
+              <div className="bg-rose-950 p-6 sm:p-8 rounded-2xl border border-rose-900 max-w-lg w-full shadow-2xl">
+                <i className="fas fa-exclamation-triangle text-4xl text-rose-500 mb-4"></i>
+                <h3 className="text-xl font-bold text-rose-400 mb-2">Sync Error</h3>
+                <p className="text-slate-400 text-sm mx-auto mb-6">
+                  {categoriesError || menuError || ordersError}
+                </p>
+                <button onClick={() => window.location.reload()} className="h-10 px-5 bg-slate-800 text-slate-300 rounded-xl font-bold whitespace-nowrap transition-all hover:bg-slate-700 active:scale-95">Retry Sync</button>
+              </div>
+            </div>
+         ) : categories.length === 0 ? (
+            <div className="flex bg-slate-950 min-h-full items-center justify-center text-center p-4 sm:p-8">
+              <div className="bg-slate-900 p-6 sm:p-8 rounded-2xl border border-slate-800 max-w-lg w-full shadow-2xl">
+                <i className="fas fa-box-open text-4xl text-slate-500 mb-4"></i>
+                <h3 className="text-xl font-bold text-slate-300 mb-2">Empty Catalog</h3>
+                <p className="text-slate-400 text-sm mx-auto mb-6">
+                  {canAccessView('ADMIN_MENU', user)
+                    ? "Your organization's menu catalog is currently empty. Open the Menu Catalog admin module to add categories and dishes."
+                    : 'This organization catalog does not have active menu categories yet. Please contact a manager or owner.'}
+                </p>
+                {canAccessView('ADMIN_MENU', user) ? (
+                  <button onClick={() => setActiveView('ADMIN_MENU')} className="h-10 px-5 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap transition-all hover:bg-brand-500 active:scale-95">Open Menu Catalog</button>
+                ) : (
+                  <button onClick={user.role === 'guest' ? handleResetSession : handleLogout} className="h-10 px-5 bg-slate-800 text-slate-200 rounded-xl font-bold whitespace-nowrap transition-all hover:bg-slate-700 active:scale-95">
+                    {user.role === 'guest' ? 'Exit Guest Session' : 'Sign Out'}
+                  </button>
+                )}
+              </div>
+            </div>
+         ) : subscriptionLock.locked && user.role !== 'owner' && user.role !== 'system_admin' ? (
+            <div className="flex bg-slate-950 min-h-full items-center justify-center text-center p-4 sm:p-8">
+              <div className="bg-slate-900 p-6 sm:p-10 rounded-2xl border border-amber-500/30 max-w-lg w-full shadow-2xl space-y-5">
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center text-2xl">
+                  <i className="fas fa-lock"></i>
+                </div>
+                <h3 className="text-2xl font-black uppercase tracking-tight text-white">Workspace Subscription Paused</h3>
+                <p className="text-slate-300 text-sm leading-relaxed">
+                  {subscriptionLock.reason || 'This organization workspace is currently suspended. Please contact your Organization Owner to renew billing.'}
+                </p>
+                <div className="pt-2 flex justify-center gap-3">
+                  <button
+                    onClick={user.role === 'guest' ? handleResetSession : handleLogout}
+                    className="px-6 py-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all"
+                  >
+                    {user.role === 'guest' ? 'Exit Guest Session' : 'Sign Out'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+           <Suspense fallback={<div className="flex items-center justify-center h-full"><i className="fas fa-spinner fa-spin text-3xl text-brand-500"></i></div>}>
+              {activeView === 'POS' && (
+                <ProtectedRoute user={user} allowedRoles={POS_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
+                  <POSView 
+                    menu={menu} categories={categories} cart={cart} onItemClick={setPendingSelectionItem}
+                    removeFromCart={(id: string) => setCart(prev => prev.filter(i => i.cartId !== id))}
+                    updateCartQuantity={(id: string, q: number) => setCart(prev => prev.map(i => i.cartId === id ? { ...i, quantity: q } : i))}
+                    updateCartNote={(id: string, n: string) => setCart(prev => prev.map(i => i.cartId === id ? { ...i, notes: n } : i))}
+                    onAddVoiceItems={(items: any[]) => {
+                      const newCartItems = items.map(item => {
+                        const menuItem = menu.find(m => m.id === item.id);
+                        if (!menuItem) return null;
+                        return {
+                          ...menuItem,
+                          cartId: `cart_${Date.now()}_${Math.random()}`,
+                          selectedOptions: [],
+                          quantity: item.quantity || 1,
+                          notes: item.notes || '',
+                          price: menuItem.price
+                        };
+                      }).filter(Boolean) as CartItem[];
+                      if (newCartItems.length > 0) {
+                        setCart(prev => [...prev, ...newCartItems]);
+                      }
+                    }}
+                    submitOrder={executeSubmitOrder} 
+                    onClearCart={() => setIsClearCartModalOpen(true)}
+                    onOpenAssistant={() => setIsAssistantOpen(true)} user={user}
+                    onOpenHistory={() => setIsHistoryModalOpen(true)}
+                    onOpenLogout={() => setIsLogoutModalOpen(true)}
+                    selectedTable={tables.find(t => t.id === selectedTableId)}
+                    onOpenTableMap={() => setIsTableModalOpen(true)}
+                    pendingGuestOrders={activeOrders.filter(o => o.status === OrderStatus.AWAITING_APPROVAL)}
+                    onApproveGuestOrder={handleApproveGuestOrder}
+                    onRejectGuestOrder={handleRejectGuestOrder}
+                    customerActiveOrders={guestActiveOrders}
+                    submittedPayments={activeOrders.filter(o => o.paymentStatus === PaymentStatus.SUBMITTED)}
+                    unpaidOrders={activeOrders.filter(o => o.paymentStatus !== PaymentStatus.PAID && o.paymentStatus !== PaymentStatus.SUBMITTED && o.status !== OrderStatus.CANCELLED && o.status !== OrderStatus.AWAITING_APPROVAL)}
+                    onCashierConfirmPayment={handleCashierConfirmPayment}
+                    onGuestSubmitPayment={(o: Order) => setChapaTargetOrder(o)}
+                    readyOrders={activeOrders.filter(o => o.status === OrderStatus.READY)}
+                    onServeOrder={async (o: Order) => {
+                        if (user?.organizationId) {
+                           await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.SERVED }, user.uid || 'SYSTEM');
+                           logAction('ORDER_SERVED', 'Order', o.id, ActionOutcome.SUCCESS);
+                        }
+                    }}
+                    onOpenScanner={() => setIsScannerOpen(true)}
+                    initialCategoryParam={deepLinkCategoryParam}
+                    onConsumeCategoryParam={handleConsumeCategoryParam}
+                    hasPermission={hasPermission}
+                    securityError={securityError}
+                    clearSecurityError={() => setSecurityError(null)}
+                    activeShift={activeUserShift}
+                    onOpenShiftModal={() => setIsShiftModalOpen(true)}
+                    organizationPlan={orgProfile?.plan || 'PRO'}
+                  />
+                </ProtectedRoute>
+              )}
 
-        {!user ? (
-            <AuthView onLogin={handleLogin} />
-        ) : (
-            <div className="min-h-screen bg-slate-50 font-sans text-slate-900 overflow-hidden group">
-                <Sidebar 
-                    user={user} 
-                    activeView={activeView} 
-                    onChangeView={handleChangeView} 
-                    onLogout={handleLogout} 
-                    isCollapsed={isSidebarCollapsed}
-                    onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-                    isMobileOpen={isMobileSidebarOpen}
-                    onMobileClose={() => setIsMobileSidebarOpen(false)}
-                    badges={sidebarBadges}
-                />
-                
-                <main className={`transition-all duration-500 h-screen ${isSidebarCollapsed ? 'md:pl-24' : 'md:pl-80'} pl-0`}>
-                    <div className="md:hidden flex items-center justify-between p-4 bg-white/80 backdrop-blur-md border-b border-slate-100 shrink-0 h-16 sticky top-0 z-40">
-                      <button onClick={() => setIsMobileSidebarOpen(true)} className="w-10 h-10 flex items-center justify-center text-slate-900">
-                        <i className="fas fa-bars-staggered text-xl"></i>
-                      </button>
-                      <span className="font-black text-xs tracking-tighter uppercase">{RESTAURANT_NAME}</span>
-                      <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-[10px] font-black uppercase">
-                        {user.name.charAt(0)}
+              {activeView === 'KDS' && (
+                <ProtectedRoute user={user} allowedRoles={KDS_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
+                  <KDSView categories={categories} orders={activeOrders} updateOrderStatus={async (id, s) => {
+                      if (user?.organizationId) {
+                          const updates: any = { status: s, updatedAt: Date.now() };
+                          if (s === OrderStatus.PREPARING) {
+                              updates.preparingStartedAt = Date.now();
+                          }
+                          await firestore.orders.update(user.organizationId, id, updates, user.uid || 'SYSTEM');
+                      }
+                  }} userRole={user.role} hasPermission={hasPermission} />
+                </ProtectedRoute>
+              )}
+
+              {activeView.startsWith('ADMIN') && (
+                <ProtectedRoute
+                  user={user}
+                  allowedRoles={ADMIN_ACCESS}
+                  onUnauthorized={handleUnauthorizedRoute}
+                >
+                  {canAccessView(activeView, user) ? (
+                  <AdminView 
+                    activeSection={activeView} orders={activeOrders} menu={menu} categories={categories}
+                    ingredients={ingredients} tables={tables} reviews={[]} auditLogs={auditLogs} 
+                    reservations={[]} staffDirectory={staffList} roleDefinitions={roleDefinitions}
+                    tasks={tasks} 
+                    currentUserRole={user.role}
+                    organizationId={user.organizationId || undefined}
+                    userId={user.uid || undefined}
+                    onCreateIngredient={handleCreateIngredient}
+                    onUpdateIngredient={handleUpdateIngredient}
+                    onDeleteIngredient={handleDeleteIngredient}
+                    onAddTask={handleAddTask}
+                    onUpdateTask={handleUpdateTask}
+                    onDeleteTask={handleDeleteTask}
+                    onUpdateRole={handleUpdateRole}
+                    onDeleteRole={handleDeleteRole}
+                    onUpdateTable={handleUpdateTable}
+                    onAddMenuItems={handleAddMenuItems}
+                    onToggleAvailability={handleToggleAvailability}
+                    onToggleGuestVisibility={handleToggleGuestVisibility}
+                    onUpdateStaffStatus={handleUpdateStaffStatus}
+                    onUpdateStaffRole={handleUpdateStaffRole}
+                    shifts={shifts}
+                    onForceCloseShift={handleForceCloseShift}
+                    onOpenSelfShiftModal={() => setIsShiftModalOpen(true)}
+                    organizationProfile={orgProfile}
+                    subscriptions={subscriptionRecords}
+                    subscriptionLock={subscriptionLock}
+                    currentUserEmail={user.email}
+                    currentUserName={user.name}
+                    currentUserPhone={user.phone}
+                    onBillingActivated={(plan, status) => {
+                      setOrgProfile(prev => prev ? { ...prev, plan, status, updatedAt: Date.now() } : {
+                        id: user.organizationId || '',
+                        name: user.organizationId || 'Organization',
+                        plan,
+                        status,
+                        updatedAt: Date.now()
+                      });
+                      showQRToast(`Subscription ${plan} activated cleanly.`, 'success');
+                    }}
+                    onRegisterStaff={async (name, email, role, password) => {
+                        if (!user?.organizationId) {
+                            console.error('[onRegisterStaff ERROR] Precondition failed: User organizationId is missing', { user });
+                            throw new Error('Organization context is missing. Please sign in again.');
+                        }
+
+                        try {
+                            if (!functions) throw new Error("Firebase Functions not initialized");
+
+                            const createStaffUser = httpsCallable(functions, 'createStaffUser');
+                            const result = await createStaffUser({
+                                name,
+                                email,
+                                role,
+                                password,
+                                organizationId: user.organizationId
+                            });
+
+                            const data = result.data as any;
+                            if (!data?.success) {
+                                throw new Error(data?.message || 'Unknown error occurred during staff creation');
+                            }
+                        } catch (callError: any) {
+                            const code = String(callError?.code || '');
+                            const msg = String(callError?.message || '');
+                            const isUnavailable =
+                              code === 'functions/not-found' ||
+                              code === 'functions/unimplemented' ||
+                              code === 'functions/unavailable' ||
+                              (code === 'functions/internal' && (!msg || msg === 'internal') && callError?.details === undefined);
+                            if (isUnavailable) {
+                              throw new Error('Staff provisioning Cloud Function (createStaffUser) is not deployed or unreachable on this Firebase project yet.');
+                            }
+                            throw new Error(callError?.message || String(callError));
+                        }
+
+                        try {
+                            logAction('STAFF_REGISTERED', 'User', email, ActionOutcome.SUCCESS, `Registered ${name} as ${role}.`);
+                        } catch (logErr) {
+                            console.warn('[onRegisterStaff WARNING] logAction skipped:', logErr);
+                        }
+                        showQRToast(`Staff account provisioned for ${name} (${role}).`, 'success');
+                    }}
+                  />
+                  ) : (
+                    <div className="h-full flex items-center justify-center p-8 text-center">
+                      <div className="max-w-md bg-white dark:bg-slate-900 rounded-[2.5rem] p-10 border border-slate-100 dark:border-slate-800 shadow-premium space-y-4">
+                        <i className="fas fa-shield-halved text-4xl text-rose-500"></i>
+                        <h3 className="text-xl font-black uppercase tracking-tight text-slate-900 dark:text-white">Section Restricted</h3>
+                        <p className="text-xs font-bold text-slate-500 dark:text-slate-400">Your current role does not hold authority for this governance module.</p>
+                        <button onClick={handleUnauthorizedRoute} className="px-6 py-3 bg-brand-600 text-white rounded-xl text-xs font-black uppercase tracking-widest">Return to Authorized View</button>
                       </div>
                     </div>
+                  )}
+                </ProtectedRoute>
+              )}
 
-                    <div className="h-full overflow-hidden">
-                        {(activeView === 'POS' || activeView === 'CUSTOMER') && (
-                            <>
-                            <POSView 
-                                menu={menu} 
-                                categories={INITIAL_CATEGORIES} 
-                                cart={cart}
-                                onItemClick={handleMenuClick}
-                                addToCart={handleAddToCart}
-                                removeFromCart={handleRemoveFromCart}
-                                updateCartQuantity={handleUpdateCartQuantity}
-                                updateCartItemGroup={handleUpdateCartItemGroup}
-                                submitOrder={handleSubmitOrder}
-                                onClearCart={handleClearCartRequest}
-                                handleVoiceOrder={handleVoiceOrder}
-                                isListening={isVoiceListening}
-                                onOpenAssistant={() => setIsAssistantOpen(true)}
-                                userRole={user.role}
-                                onInitiatePayment={() => setIsOrderSummaryOpen(true)}
-                                onOpenHistory={() => setIsHistoryOpen(true)}
-                                selectedTable={selectedTable}
-                                onOpenTableMap={() => setIsTableModalOpen(true)}
-                                pendingGuestOrders={pendingGuestOrders}
-                                onApproveGuestOrder={handleApproveGuestOrder}
-                                onRejectGuestOrder={handleRejectGuestOrder}
-                                favoriteIds={favoriteIds}
-                                onToggleFavorite={handleToggleFavorite}
-                            />
-                            <TableSelectionModal
-                                isOpen={isTableModalOpen}
-                                onClose={() => setIsTableModalOpen(false)}
-                                tables={tables}
-                                selectedTableId={selectedTableId}
-                                onSelectTable={(id) => {
-                                    setSelectedTableId(id);
-                                    setIsTableModalOpen(false);
-                                }}
-                                currentUserRole={user.role}
-                                currentStaffId={user.staffCode}
-                            />
-                            <OptionSelectionModal 
-                                item={selectedItemForOptions}
-                                isOpen={isOptionModalOpen}
-                                onClose={() => setIsOptionModalOpen(false)}
-                                onConfirm={handleConfirmOptions}
-                            />
-                            <ClearCartConfirmationModal 
-                                isOpen={isClearCartModalOpen}
-                                onClose={() => setIsClearCartModalOpen(false)}
-                                onConfirm={handleConfirmClearCart}
-                                itemCount={cart.reduce((acc, item) => acc + item.quantity, 0)}
-                                totalAmount={cart.reduce((acc, item) => acc + (item.price * item.quantity), 0)}
-                            />
-                            <OrderSummaryModal
-                                isOpen={isOrderSummaryOpen}
-                                onClose={() => setIsOrderSummaryOpen(false)}
-                                onConfirm={() => {
-                                    setIsOrderSummaryOpen(false);
-                                    setIsPaymentModalOpen(true);
-                                }}
-                                cart={cart}
-                            />
-                            <PaymentModal 
-                                isOpen={isPaymentModalOpen}
-                                onClose={() => setIsPaymentModalOpen(false)}
-                                totalAmount={cart.reduce((a, b) => a + (b.price * b.quantity), 0)}
-                                onConfirmPayment={handlePayment}
-                            />
-                            <ReceiptModal
-                                isOpen={isReceiptModalOpen}
-                                onClose={() => setIsReceiptModalOpen(false)}
-                                order={lastCompletedOrder}
-                            />
-                            <CustomerHistoryModal 
-                                isOpen={isHistoryOpen}
-                                onClose={() => setIsHistoryOpen(false)}
-                                orders={customerOrders}
-                                onAddReview={handleAddReview}
-                                existingReviews={reviews}
-                            />
-                            </>
-                        )}
-
-                        {activeView === 'KDS' && (
-                            <KDSView 
-                                orders={orders} 
-                                updateOrderStatus={handleUpdateOrderStatus} 
-                            />
-                        )}
-
-                        {activeView.startsWith('ADMIN') && (
-                            <>
-                                <AdminView 
-                                    activeSection={activeView}
-                                    orders={orders}
-                                    menu={menu}
-                                    categories={INITIAL_CATEGORIES}
-                                    ingredients={ingredients}
-                                    tables={tables}
-                                    onScanMenu={handleMenuScan}
-                                    onToggleAvailability={handleToggleAvailability}
-                                    updateOrderStatus={handleUpdateOrderStatus}
-                                    isMenuScanning={isMenuScanning}
-                                    onUpdateIngredientStock={handleUpdateIngredientStock}
-                                    onAddIngredient={handleAddIngredient}
-                                    onUpdateMenuItem={handleUpdateMenuItem}
-                                    onUpdateMenuItemPrice={handleUpdateMenuItemPrice}
-                                    reviews={reviews}
-                                    onUpdateTableAssignment={handleUpdateTableAssignment}
-                                    onGroupTables={handleGroupTables}
-                                    onUngroupTables={handleUngroupTables}
-                                />
-                                <MenuReviewModal 
-                                    isOpen={isReviewModalOpen}
-                                    onClose={() => setIsReviewModalOpen(false)}
-                                    onConfirm={handleImportConfirmed}
-                                    items={scannedItems}
-                                    categories={INITIAL_CATEGORIES}
-                                />
-                            </>
-                        )}
-                    </div>
-                </main>
-
-                <AssistantModal
-                    isOpen={isAssistantOpen}
-                    onClose={() => setIsAssistantOpen(false)}
-                    menuContext={menu}
-                    cartContext={cart}
-                    userLocation={userLocation}
+              {activeView === 'PROFILE' && (
+                <ProtectedRoute user={user} allowedRoles={STAFF_VIEW_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
+                  <ProfileView 
+                    user={user} 
+                    onLogout={handleLogout} 
+                    onProfileUpdate={(updated) => setUser(updated)}
+                    activeShift={activeUserShift}
+                    recentShifts={shifts}
+                    onOpenShiftModal={() => setIsShiftModalOpen(true)}
+                  />
+                </ProtectedRoute>
+              )}
+              
+              {activeView === 'CUSTOMER' && (
+                <POSView 
+                  menu={menu} categories={categories} cart={cart} onItemClick={setPendingSelectionItem}
+                  removeFromCart={(id: string) => setCart(prev => prev.filter(i => i.cartId !== id))}
+                  updateCartQuantity={(id: string, q: number) => setCart(prev => prev.map(i => i.cartId === id ? { ...i, quantity: q } : i))}
+                  updateCartNote={(id: string, n: string) => setCart(prev => prev.map(i => i.cartId === id ? { ...i, notes: n } : i))}
+                  onAddVoiceItems={(items: any[]) => {
+                    const newCartItems = items.map(item => {
+                      const menuItem = menu.find(m => m.id === item.id);
+                      if (!menuItem) return null;
+                      return {
+                        ...menuItem,
+                        cartId: `cart_${Date.now()}_${Math.random()}`,
+                        selectedOptions: [],
+                        quantity: item.quantity || 1,
+                        notes: item.notes || '',
+                        price: menuItem.price
+                      };
+                    }).filter(Boolean) as CartItem[];
+                    if (newCartItems.length > 0) {
+                      setCart(prev => [...prev, ...newCartItems]);
+                    }
+                  }}
+                  submitOrder={executeSubmitOrder}
+                  onClearCart={() => setIsClearCartModalOpen(true)}
+                  onOpenAssistant={() => setIsAssistantOpen(true)} user={user}
+                  onOpenHistory={() => setIsHistoryModalOpen(true)}
+                  onOpenLogout={() => setIsLogoutModalOpen(true)}
+                  customerActiveOrders={guestActiveOrders}
+                  onGuestSubmitPayment={(o: Order) => setChapaTargetOrder(o)}
+                  onOpenScanner={() => setIsScannerOpen(true)}
+                  selectedTable={tables.find(t => t.id === selectedTableId)}
+                  onOpenTableMap={() => setIsTableModalOpen(true)}
+                  initialCategoryParam={deepLinkCategoryParam}
+                  onConsumeCategoryParam={handleConsumeCategoryParam}
+                  hasPermission={hasPermission}
+                  securityError={securityError}
+                  clearSecurityError={() => setSecurityError(null)}
                 />
-            </div>
+              )}
+              {activeView === 'MAP_OVERLAY' && (
+                <ProtectedRoute user={user} allowedRoles={ADMIN_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
+                  {canAccessView('MAP_OVERLAY', user) ? (
+                    <Suspense fallback={
+                      <div className="flex justify-center items-center h-full bg-slate-50 border-2 overflow-hidden">
+                         <i className="fas fa-spinner fa-spin text-3xl text-brand-500"></i>
+                      </div>
+                    }>
+                      <MapOverlayView tables={tables} orders={activeOrders} onUpdateTable={handleUpdateTable} />
+                    </Suspense>
+                  ) : (
+                    <div className="h-full flex items-center justify-center p-8 text-center">
+                      <div className="max-w-md bg-white dark:bg-slate-900 rounded-[2.5rem] p-10 border border-slate-100 dark:border-slate-800 shadow-premium space-y-4">
+                        <i className="fas fa-shield-halved text-4xl text-rose-500"></i>
+                        <h3 className="text-xl font-black uppercase tracking-tight text-slate-900 dark:text-white">Section Restricted</h3>
+                        <p className="text-xs font-bold text-slate-500 dark:text-slate-400">Your current role does not hold authority to view the floor station overlay.</p>
+                        <button onClick={handleUnauthorizedRoute} className="px-6 py-3 bg-brand-600 text-white rounded-xl text-xs font-black uppercase tracking-widest">Return to Authorized View</button>
+                      </div>
+                    </div>
+                  )}
+                </ProtectedRoute>
+              )}
+           </Suspense>
+         )}
+      </main>
+      </div>
+
+      <Suspense fallback={
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl shadow-xl flex items-center gap-4">
+             <i className="fas fa-spinner fa-spin text-2xl text-brand-500"></i>
+             <span className="font-bold">Loading component...</span>
+          </div>
+        </div>
+      }>
+        {user && (
+            <>
+                <AssistantModal isOpen={isAssistantOpen} onClose={() => setIsAssistantOpen(false)} menuContext={menu} cartContext={cart} role={user.role} auditContext={auditLogs} organizationId={user.organizationId} />
+                <OptionSelectionModal 
+                    isOpen={!!pendingSelectionItem} onClose={() => setPendingSelectionItem(null)} 
+                    item={pendingSelectionItem} onConfirm={(item, opts, qty, note) => {
+                      const basePrice = Number.isFinite(Number(item.price)) ? Number(item.price) : 0;
+                      const optsTotal = opts.reduce((a, o) => {
+                        const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
+                        return a + (Number.isFinite(rawMod) ? rawMod : 0);
+                      }, 0);
+                      setCart(prev => [...prev, {...item, cartId: `cart_${Date.now()}`, selectedOptions: opts, quantity: qty, notes: note, price: basePrice + optsTotal}]);
+                      setPendingSelectionItem(null);
+                    }} 
+                />
+                <TableSelectionModal isOpen={isTableModalOpen} onClose={() => setIsTableModalOpen(false)} tables={tables} selectedTableId={selectedTableId} onSelectTable={(id) => { setSelectedTableId(id); setIsTableModalOpen(false); }} />
+                <ClearCartConfirmationModal isOpen={isClearCartModalOpen} onClose={() => setIsClearCartModalOpen(false)} onConfirm={() => { setCart([]); setIsClearCartModalOpen(false); }} itemCount={cart.length} totalAmount={cart.reduce((acc, i) => acc + (i.price * i.quantity), 0)} />
+                <ReceiptModal isOpen={!!lastConfirmedOrder} onClose={() => setLastConfirmedOrder(null)} order={lastConfirmedOrder} />
+                <LogoutConfirmationModal 
+                    isOpen={isLogoutModalOpen} 
+                    onClose={() => setIsLogoutModalOpen(false)} 
+                    onConfirm={user.role === 'guest' ? handleResetSession : handleLogout} 
+                    userRole={user.role}
+                    hasActiveOrders={guestActiveOrders.length > 0}
+                    activeShift={user.role !== 'guest' ? activeUserShift : null}
+                    onOpenShiftModal={() => {
+                      setIsLogoutModalOpen(false);
+                      setIsShiftModalOpen(true);
+                    }}
+                />
+                <CustomerHistoryModal isOpen={isHistoryModalOpen} onClose={() => setIsHistoryModalOpen(false)} orders={historyOrders} />
+                <QRScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} onScan={handleQRScan} />
+                <ChapaCheckoutModal
+                    isOpen={!!chapaTargetOrder}
+                    onClose={() => setChapaTargetOrder(null)}
+                    order={chapaTargetOrder}
+                    user={user}
+                    organizationId={user.organizationId}
+                    onSuccess={handleChapaCompletion}
+                />
+                {user.role !== 'guest' && (
+                  <ShiftDrawerModal
+                    isOpen={isShiftModalOpen}
+                    onClose={() => setIsShiftModalOpen(false)}
+                    user={user}
+                    activeShift={activeUserShift}
+                    recentShifts={shifts}
+                    onCheckIn={handleCheckInShift}
+                    onToggleBreak={handleToggleShiftBreak}
+                    onAddAdjustment={handleAddDrawerAdjustment}
+                    onCheckOut={handleCheckOutShift}
+                  />
+                )}
+            </>
         )}
-    </Suspense>
+      </Suspense>
+
+      {/* Guest Offline/Console Provider Notice */}
+      {guestNotice && user?.role === 'guest' && (
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[750] max-w-lg w-[calc(100%-2rem)]">
+          <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 shadow-xl flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs font-bold">
+              <i className="fas fa-circle-info text-amber-600 dark:text-amber-400 shrink-0"></i>
+              <span>{guestNotice}</span>
+            </div>
+            <button
+              onClick={clearGuestNotice}
+              className="w-7 h-7 rounded-lg hover:bg-amber-200/60 dark:hover:bg-amber-800/60 flex items-center justify-center shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <i className="fas fa-times text-xs"></i>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification Alert Banner */}
+      {qrNotification && (
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[800] max-w-sm w-full px-4 animate-in fade-in slide-in-from-top-4 duration-300">
+          <div className={`p-4 rounded-2xl shadow-2xl border flex items-center gap-3 ${
+            qrNotification.type === 'success' 
+              ? 'bg-emerald-500 text-white border-emerald-400' 
+              : qrNotification.type === 'error' 
+              ? 'bg-rose-500 text-white border-rose-450' 
+              : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-700'
+          }`}>
+            <i className={`fas ${
+              qrNotification.type === 'success' 
+                ? 'fa-circle-check' 
+                : qrNotification.type === 'error' 
+                ? 'fa-triangle-exclamation' 
+                : 'fa-circle-info'
+            } text-lg`}></i>
+            <span className="text-[11px] font-black uppercase tracking-wider">{qrNotification.message}</span>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 

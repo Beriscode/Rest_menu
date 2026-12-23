@@ -11,6 +11,10 @@ export const downloadInvoice = (orders: Order | Order[]) => {
   const total = orderList.reduce((acc, o) => acc + o.total, 0);
   const dateStr = new Date().toLocaleDateString();
   const invoiceId = orderList.length === 1 ? `INV-${orderList[0].id.slice(-8)}` : `STMT-${Date.now().toString().slice(-6)}`;
+  const primaryOrder = orderList[0];
+  const paymentMethodLabel = primaryOrder?.paymentMethod || 'CASH';
+  const txRefLabel = primaryOrder?.txRef || primaryOrder?.processorTransactionId || '';
+  const currencyPrefix = primaryOrder?.currency === 'ETB' || paymentMethodLabel === 'CHAPA' ? 'ETB ' : '$';
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -52,8 +56,10 @@ export const downloadInvoice = (orders: Order | Order[]) => {
         </div>
       </div>
 
-      <div style="margin-bottom: 30px;">
+      <div style="margin-bottom: 30px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
         <div class="badge">PAID IN FULL</div>
+        <div class="badge" style="background: #eef2ff; color: #4f46e5;">METHOD: ${paymentMethodLabel}</div>
+        ${txRefLabel ? `<div class="badge" style="background: #f8fafc; color: #475569;">REF: ${txRefLabel}</div>` : ''}
       </div>
 
       <table>
@@ -76,8 +82,8 @@ export const downloadInvoice = (orders: Order | Order[]) => {
                 </div>
               </td>
               <td>${item.quantity}</td>
-              <td>$${item.price.toFixed(2)}</td>
-              <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
+              <td>${currencyPrefix}${item.price.toFixed(2)}</td>
+              <td style="text-align: right;">${currencyPrefix}${(item.price * item.quantity).toFixed(2)}</td>
             </tr>
           `).join('')).join('')}
         </tbody>
@@ -86,15 +92,15 @@ export const downloadInvoice = (orders: Order | Order[]) => {
       <div class="totals">
         <div class="total-row">
           <div class="total-label">Subtotal Combined</div>
-          <div style="font-size: 18px; font-weight: 700;">$${total.toFixed(2)}</div>
+          <div style="font-size: 18px; font-weight: 700;">${currencyPrefix}${total.toFixed(2)}</div>
         </div>
         <div class="total-row">
           <div class="total-label">Tax (0%)</div>
-          <div style="font-size: 18px; font-weight: 700;">$0.00</div>
+          <div style="font-size: 18px; font-weight: 700;">${currencyPrefix}0.00</div>
         </div>
         <div class="total-row" style="margin-top: 20px;">
           <div class="total-label">Grand Total</div>
-          <div class="total-amount">$${total.toFixed(2)}</div>
+          <div class="total-amount">${currencyPrefix}${total.toFixed(2)}</div>
         </div>
       </div>
 
@@ -112,6 +118,9 @@ export const downloadInvoice = (orders: Order | Order[]) => {
   a.download = `${invoiceId}.html`;
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
+  // Defensive check to prevent "Node to be removed is not a child of this node" error
+  if (a.parentNode === document.body) {
+    document.body.removeChild(a);
+  }
   URL.revokeObjectURL(url);
 };

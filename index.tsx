@@ -1,7 +1,10 @@
 
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './App.tsx';
+import './index.css';
+import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthProvider } from './contexts/AuthContext';
 
 const initApp = () => {
   const rootElement = document.getElementById('root');
@@ -11,36 +14,60 @@ const initApp = () => {
   }
 
   const root = ReactDOM.createRoot(rootElement);
+  // Removed StrictMode to prevent reconciliation errors (like removeChild) 
+  // that occur in specific sandbox/origin-restricted environments.
   root.render(
-    <React.StrictMode>
-      <App />
-    </React.StrictMode>
+    <ErrorBoundary>
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 
   /**
-   * Service Worker Registration with Enhanced Sandbox Protection
+   * Service Worker Registration (Production Only; Cleanup in Dev to prevent stale Vite chunks)
    */
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      // Normalizing path to ensure consistent scope across environments
-      const swPath = './sw.js';
-      
-      navigator.serviceWorker.register(swPath, { scope: './' })
-        .then(registration => {
-          console.debug('IRSW Service Worker active. Scope:', registration.scope);
-        })
-        .catch((e: unknown) => {
-          // Robust error narrowing for ESLint compliance
-          const errorMessage = e instanceof Error ? e.message : String(e);
-          const errorName = e instanceof Error ? e.name : 'UnknownError';
-
-          if (errorName === 'SecurityError' || errorMessage.includes('origin')) {
-            console.debug('IRSW Service Worker skipped: Environment restriction (Cross-Origin/Sandbox).');
-          } else {
-            console.warn('IRSW Service Worker registration failed:', errorMessage);
-          }
+    if (import.meta.env.DEV) {
+      navigator.serviceWorker.getRegistrations().then(registrations => {
+        registrations.forEach(reg => {
+          reg.unregister().catch(() => {});
         });
-    });
+      }).catch(() => {});
+      if ('caches' in window) {
+        caches.keys().then(keys => {
+          keys.forEach(key => {
+            caches.delete(key).catch(() => {});
+          });
+        }).catch(() => {});
+      }
+    } else {
+      const isSecure = window.isSecureContext;
+      const hasValidOrigin = window.location.origin !== 'null' && !!window.location.host;
+
+      if (isSecure && hasValidOrigin) {
+        window.addEventListener('load', () => {
+          const swPath = './sw.js';
+          
+          navigator.serviceWorker.register(swPath, { scope: './' })
+            .then(registration => {
+              console.debug('IRSW Service Worker active. Scope:', registration.scope);
+            })
+            .catch((e: unknown) => {
+              const errorMessage = e instanceof Error ? e.message : String(e);
+              const errorName = e instanceof Error ? e.name : 'UnknownError';
+
+              if (errorName === 'SecurityError' || errorMessage.includes('origin') || errorMessage.includes('cross-origin')) {
+                console.debug('IRSW Service Worker skipped: Environment restriction or origin mismatch.');
+              } else {
+                console.warn('IRSW Service Worker registration failed:', errorMessage);
+              }
+            });
+        });
+      } else {
+        console.debug('IRSW Service Worker bypassed: Insecure context or restricted sandbox detected.');
+      }
+    }
   }
 };
 

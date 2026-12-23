@@ -1,0 +1,238 @@
+import { readFileSync, readdirSync, statSync } from 'fs';
+import { join, resolve } from 'path';
+import { computeNetAdjustments, formatDurationMs } from '../components/ShiftDrawerModal';
+
+const ROOT_DIR = resolve(__dirname, '..');
+
+function collectSourceFiles(dirs: string[], rootFiles: string[]): string[] {
+  const results: string[] = rootFiles
+    .map((f) => join(ROOT_DIR, f))
+    .filter((p) => {
+      try {
+        return statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+
+  const walk = (dir: string) => {
+    let entries: string[] = [];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = join(dir, entry);
+      const st = statSync(fullPath);
+      if (st.isDirectory()) {
+        walk(fullPath);
+      } else if (/\.(ts|tsx|js|jsx)$/.test(entry)) {
+        results.push(fullPath);
+      }
+    }
+  };
+
+  for (const d of dirs) {
+    walk(join(ROOT_DIR, d));
+  }
+  return results;
+}
+
+describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
+  test('firestore.rules enforces deny-by-default and covers all tenant collections including shifts, payments, tasks, auditLogs, and roleDefinitions', () => {
+    const rules = readFileSync(join(ROOT_DIR, 'firestore.rules'), 'utf8');
+
+    expect(rules).toContain('allow read, write: if false;');
+    const requiredMatches = [
+      'match /users/{userId}',
+      'match /memberships/{membershipId}',
+      'match /organizations/{orgId}',
+      'match /staff/{staffId}',
+      'match /menuItems/{itemId}',
+      'match /categories/{categoryId}',
+      'match /inventory/{itemId}',
+      'match /tables/{tableId}',
+      'match /orders/{orderId}',
+      'match /payments/{paymentId}',
+      'match /auditLogs/{logId}',
+      'match /roleDefinitions/{roleId}',
+      'match /tasks/{taskId}',
+      'match /shifts/{shiftId}',
+      'isValidGuestOrderCreate',
+      'isValidGuestOrderPaymentUpdate',
+      'isValidShiftWrite',
+    ];
+    for (const pattern of requiredMatches) {
+      expect(rules).toContain(pattern);
+    }
+    expect(rules).toContain('allow update, delete: if false;');
+  });
+
+  test('firebase-blueprint.json stays synchronized with firestore.rules entities and tenant paths', () => {
+    const blueprint = JSON.parse(readFileSync(join(ROOT_DIR, 'firebase-blueprint.json'), 'utf8'));
+    expect(blueprint.entities).toHaveProperty('User');
+    expect(blueprint.entities).toHaveProperty('Organization');
+    expect(blueprint.entities).toHaveProperty('Membership');
+    expect(blueprint.entities).toHaveProperty('StaffMember');
+    expect(blueprint.entities).toHaveProperty('TenantDocument');
+    expect(blueprint.entities).toHaveProperty('Shift');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/orders/{orderId}');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/payments/{paymentId}');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/auditLogs/{logId}');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/roleDefinitions/{roleId}');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/tasks/{taskId}');
+    expect(blueprint.firestore).toHaveProperty('/organizations/{orgId}/shifts/{shiftId}');
+  });
+
+  test('client and server source files contain zero iframe-hostile dialogs (window.alert/confirm/prompt/open)', () => {
+    const sourceFiles = collectSourceFiles(
+      ['components', 'contexts', 'hooks', 'lib', 'services', 'types', 'utils', 'views'],
+      ['App.tsx', 'index.tsx', 'server.ts', 'roleUtils.ts', 'constants.ts']
+    );
+    expect(sourceFiles.length).toBeGreaterThan(10);
+
+    const forbidden = /\bwindow\.(alert|confirm|prompt|open)\s*\(/;
+    const violations: string[] = [];
+
+    for (const filePath of sourceFiles) {
+      const content = readFileSync(filePath, 'utf8');
+      if (forbidden.test(content)) {
+        violations.push(filePath);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  test('package.json declares no phantom framer-motion or unused root firebase-functions dependencies', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT_DIR, 'package.json'), 'utf8'));
+    expect(pkg.dependencies['firebase-functions']).toBeUndefined();
+    expect(pkg.dependencies['@types/express']).toBeUndefined();
+    expect(pkg.devDependencies['@types/express']).toBeDefined();
+
+    const posView = readFileSync(join(ROOT_DIR, 'views', 'POSView.tsx'), 'utf8');
+    expect(posView).not.toContain("from 'framer-motion'");
+    expect(posView).toContain("from 'motion/react'");
+  });
+
+  test('shift cash drawer calculations handle float, cash sales, adjustments, and break duration accurately', () => {
+    expect(formatDurationMs(3661000)).toBe('01:01:01');
+    expect(formatDurationMs(-500)).toBe('00:00:00');
+
+    const net = computeNetAdjustments([
+      { id: 'a1', type: 'CASH_IN', amount: 500, reason: 'Change refill', timestamp: 1, recordedBy: 'Cashier' },
+      { id: 'a2', type: 'SAFE_DROP', amount: 1200, reason: 'Safe drop', timestamp: 2, recordedBy: 'Cashier' },
+      { id: 'a3', type: 'CASH_OUT', amount: 150, reason: 'Supplier petty cash', timestamp: 3, recordedBy: 'Cashier' },
+    ]);
+    expect(net).toBe(-850);
+
+    const openingFloat = 2000;
+    const cashSalesTotal = 3450;
+    const expectedCash = openingFloat + cashSalesTotal + net;
+    expect(expectedCash).toBe(4600);
+  });
+
+  test('server.ts enforces Firebase Bearer auth, role resolution, same-origin returnUrl, rate limiting, and ETB currency', () => {
+    const serverSrc = readFileSync(join(ROOT_DIR, 'server.ts'), 'utf8');
+    expect(serverSrc).toContain('crypto.timingSafeEqual');
+    expect(serverSrc).toContain("currency !== 'ETB'");
+    expect(serverSrc).toContain('requireFirebaseAuth');
+    expect(serverSrc).toContain('resolveAuthenticatedRole');
+    expect(serverSrc).not.toContain("return 'waiter';");
+    expect(serverSrc).toContain("Active organization staff membership is required.");
+    expect(serverSrc).toContain('createRateLimiter');
+    expect(serverSrc).toContain('parsed.origin === base.origin');
+    expect(serverSrc).toContain('entry.createdByUid !== authCtx.uid');
+    expect(serverSrc).not.toContain('verifyOptionalBearerToken');
+    expect(serverSrc).toContain("app.post('/api/ai/voice-order'");
+    expect(serverSrc).toContain("app.post('/api/chapa/initialize'");
+  });
+
+  test('App.tsx enforces section-level admin guards and clears tenant state on logout', () => {
+    const appSrc = readFileSync(join(ROOT_DIR, 'App.tsx'), 'utf8');
+    expect(appSrc).toContain('SECTION_PERMISSION_MAP');
+    expect(appSrc).toContain('canAccessView');
+    expect(appSrc).toContain('setActiveOrders([]);');
+    expect(appSrc).toContain('setAuditLogs([]);');
+    expect(appSrc).toContain('setIngredients([]);');
+    expect(appSrc).toContain('setOrgProfile(null);');
+    expect(appSrc).toContain('setSubscriptionRecords([]);');
+    expect(appSrc).toContain('ADMIN_BILLING');
+  });
+
+  test('server.ts and planEntitlements enforce subscription catalog pricing, webhook sync, and suspension gates', () => {
+    const serverSrc = readFileSync(join(ROOT_DIR, 'server.ts'), 'utf8');
+    expect(serverSrc).toContain("app.get('/api/subscriptions/plans'");
+    expect(serverSrc).toContain("app.get('/api/subscriptions/status'");
+    expect(serverSrc).toContain("app.post('/api/subscriptions/initialize'");
+    expect(serverSrc).toContain('syncSubscriptionToFirestore');
+    expect(serverSrc).toContain('assertOrganizationEntitled');
+    expect(serverSrc).toContain('SUBSCRIPTION_PLANS');
+    expect(serverSrc).toContain("if (entry.status === 'PAID')");
+
+    // Pure logic check on plan entitlements and suspension helpers
+    const entitlements = require('../lib/planEntitlements');
+    expect(entitlements.hasPlanFeature('BASIC', 'AI_VOICE_ORDER')).toBe(false);
+    expect(entitlements.hasPlanFeature('PRO', 'AI_VOICE_ORDER')).toBe(true);
+    expect(entitlements.hasPlanFeature('PRO', 'AI_MENU_DIGITIZER')).toBe(true);
+
+    // demo-id style active org without subscription docs should NOT be locked
+    expect(entitlements.isOrganizationSuspended({ id: 'demo-id', name: 'Demo', status: 'ACTIVE', plan: 'PRO' }, [])).toEqual({
+      locked: false,
+      reason: null,
+    });
+
+    // SUSPENDED organization or PAST_DUE subscription MUST be locked
+    expect(entitlements.isOrganizationSuspended({ id: 'demo-id', name: 'Demo', status: 'SUSPENDED', plan: 'PRO' }, []).locked).toBe(true);
+    expect(
+      entitlements.isOrganizationSuspended(
+        { id: 'demo-id', name: 'Demo', status: 'ACTIVE', plan: 'PRO' },
+        [{ id: 'sub1', organizationId: 'demo-id', planId: 'PRO', status: 'PAST_DUE', currentPeriodStart: 1, currentPeriodEnd: 2, cancelAtPeriodEnd: false }]
+      ).locked
+    ).toBe(true);
+  });
+
+  test('server.ts and App.tsx enforce authoritative order lookup, cross-session verify RBAC, and verified settlement guards', () => {
+    const serverSrc = readFileSync(join(ROOT_DIR, 'server.ts'), 'utf8');
+    const appSrc = readFileSync(join(ROOT_DIR, 'App.tsx'), 'utf8');
+
+    expect(serverSrc).toContain('readServerOrderDoc');
+    expect(serverSrc).toContain('assertCanVerifyOrderTransaction');
+    expect(serverSrc).toContain('syncOrderPaymentAuditToFirestore');
+    expect(serverSrc).toContain("Order has already been paid.");
+    expect(serverSrc).toContain("Order not found in this organization.");
+    expect(serverSrc).toContain("Read-only viewers cannot initiate order payments.");
+
+    expect(appSrc).toContain('verifyChapaPayment(payload.txRef)');
+    expect(appSrc).toContain('PAYMENT_VERIFICATION_REJECTED');
+  });
+
+  test('Priority #5 enforces ADMIN_MENU, MAP_OVERLAY, system_admin delete guards, Voice Order role gating, and profile cleanup ordering', () => {
+    const rulesSrc = readFileSync(join(ROOT_DIR, 'firestore.rules'), 'utf8');
+    const appSrc = readFileSync(join(ROOT_DIR, 'App.tsx'), 'utf8');
+    const posSrc = readFileSync(join(ROOT_DIR, 'views', 'POSView.tsx'), 'utf8');
+    const profileSrc = readFileSync(join(ROOT_DIR, 'views', 'ProfileView.tsx'), 'utf8');
+
+    expect(rulesSrc).toContain('isValidAuditLogCreate');
+    expect(rulesSrc).toContain('isValidRoleDefinitionWrite');
+    expect(rulesSrc).toContain("!(roleId in ['system_admin', 'super_admin'])");
+    expect(rulesSrc).toContain("!(resource.data.status in ['PAID', 'CLOSED', 'CANCELLED'])");
+
+    expect(appSrc).not.toContain('ADMIN_DASHBOARD');
+    expect(appSrc).toContain("canAccessView('MAP_OVERLAY', user)");
+    expect(appSrc).toContain('Only System Administrator can remove the system_admin protocol.');
+
+    expect(posSrc).toContain('canSeeVoiceOrder');
+    expect(posSrc).toContain("user.role !== 'viewer'");
+
+    const auditIdx = profileSrc.indexOf("action: 'ACCOUNT_TERMINATED'");
+    const inactiveIdx = profileSrc.indexOf("status: 'INACTIVE'");
+    const deleteUserIdx = profileSrc.indexOf('deleteUser(currentUser)');
+    expect(auditIdx).toBeGreaterThan(-1);
+    expect(inactiveIdx).toBeGreaterThan(auditIdx);
+    expect(deleteUserIdx).toBeGreaterThan(inactiveIdx);
+  });
+});
+
+

@@ -1,32 +1,16 @@
-
-import { GoogleGenAI, Type } from "@google/genai";
-import { MenuItem, MenuCategory, CartItem } from '../types';
-
-/**
- * Initializes GenAI client instance.
- */
-const getClient = () => new GoogleGenAI({ apiKey: process.env.API_KEY as string });
-
-/**
- * Robustly extracts and parses JSON from model output.
- * Handles markdown blocks and partial text gracefully.
- */
-const safeParseJSON = (text: string | undefined, fallback: any = {}) => {
-  if (!text) return fallback;
-  try {
-    // Regex extracts the first JSON-like structure (object or array)
-    const jsonMatch = text.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
-    const cleaned = jsonMatch ? jsonMatch[0] : text;
-    return JSON.parse(cleaned);
-  } catch (e) {
-    console.error("[GeminiService] JSON Parse Failure. Raw:", text, "Error:", e);
-    return fallback;
-  }
-};
+import { auth } from '../lib/firebase';
+import {
+  apiFetch,
+  isServerApiEnabled,
+  isServerApiUnavailableError,
+  SERVER_API_UNAVAILABLE,
+  SERVER_API_UNAVAILABLE_MESSAGE,
+  ServerApiUnavailableError
+} from '../lib/hostingCapabilities';
+import { MenuItem, MenuCategory, CartItem, Role, AuditLog, MenuItemStatus } from '../types';
 
 /**
- * Simplified image resizing for model input.
- * Reduces complexity while ensuring reliable base64 output.
+ * Client-side image resizing before forwarding to the server-side AI proxy.
  */
 const resizeImage = async (base64Str: string, maxSize = 1024): Promise<string> => {
   return new Promise((resolve) => {
@@ -46,93 +30,174 @@ const resizeImage = async (base64Str: string, maxSize = 1024): Promise<string> =
   });
 };
 
-export const parseVoiceOrder = async (transcript: string, menuContext: MenuItem[]): Promise<{ items: any[] }> => {
+async function buildAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  };
   try {
-    const ai = getClient();
-    const menuSummary = menuContext.filter(m => m.available).map(m => `${m.name} (ID:${m.id})`).join('; ');
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: `POS Voice Task: "${transcript}". Menu: ${menuSummary}. Output JSON with "items" array ([{id, quantity, notes}]).`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            items: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  id: { type: Type.STRING },
-                  quantity: { type: Type.NUMBER },
-                  notes: { type: Type.STRING }
-                },
-                required: ["id", "quantity"]
-              }
-            }
-          }
-        }
+    const currentUser = auth?.currentUser;
+    if (currentUser) {
+      const idToken = await currentUser.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
       }
+    }
+  } catch {
+    // Proceed without token when guest session has no Firebase token yet
+  }
+  return headers;
+}
+
+export const parseVoiceOrder = async (
+  transcript: string,
+  menuContext: MenuItem[],
+  organizationId?: string | null
+): Promise<{ items: any[] }> => {
+  if (!isServerApiEnabled()) {
+    throw new ServerApiUnavailableError();
+  }
+  try {
+    const headers = await buildAuthHeaders();
+    const compactMenu = menuContext
+      .filter(m => m.status === MenuItemStatus.AVAILABLE)
+      .map(m => ({ id: m.id, name: m.name, status: m.status }));
+
+    const response = await apiFetch('/api/ai/voice-order', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ transcript, menuContext: compactMenu, organizationId: organizationId || undefined })
     });
-    return safeParseJSON(response.text, { items: [] });
-  } catch (err) {
-    console.error("[GeminiService] parseVoiceOrder Error:", err);
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error(data?.error || 'Active staff authentication session required for voice ordering. Please sign in again.');
+      }
+      if (response.status === 403 || response.status === 503) {
+        throw new Error(data?.error || 'Voice ordering is unavailable for this workspace.');
+      }
+      return { items: [] };
+    }
+    return Array.isArray(data?.items) ? data : { items: [] };
+  } catch (err: any) {
+    if (isServerApiUnavailableError(err)) throw err;
+    console.error('[GeminiService] parseVoiceOrder Error:', err);
+    if (err instanceof Error && err.message) throw err;
     return { items: [] };
   }
 };
 
-export const digitizeMenuFromImage = async (base64: string, categories: MenuCategory[]): Promise<Partial<MenuItem>[]> => {
+export const digitizeMenuFromImage = async (
+  base64: string,
+  categories: MenuCategory[],
+  organizationId?: string | null
+): Promise<Partial<MenuItem>[]> => {
+  if (!isServerApiEnabled()) {
+    throw new ServerApiUnavailableError();
+  }
   try {
-    const ai = getClient();
+    const headers = await buildAuthHeaders();
     const optimized = await resizeImage(base64);
-    const catMap = categories.map(c => `${c.name}:${c.id}`).join(',');
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: { parts: [{ inlineData: { mimeType: 'image/jpeg', data: optimized } }, { text: `Digitize menu into JSON array. Map to category IDs: ${catMap}.` }] },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              price: { type: Type.NUMBER },
-              description: { type: Type.STRING },
-              categoryId: { type: Type.STRING }
-            },
-            required: ["name", "price", "categoryId"]
-          }
-        }
-      }
+    const response = await apiFetch('/api/ai/digitize-menu', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ imageBase64: optimized, categories, organizationId: organizationId || undefined })
     });
-    return safeParseJSON(response.text, []);
-  } catch (err) {
-    console.error("[GeminiService] digitizeMenu Error:", err);
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error(data?.error || 'Active management authentication session required for menu digitization. Please sign in again.');
+      }
+      if (response.status === 403 || response.status === 503) {
+        throw new Error(data?.error || 'AI menu digitization is unavailable for this plan.');
+      }
+      return [];
+    }
+    return Array.isArray(data?.items) ? data.items : [];
+  } catch (err: any) {
+    if (isServerApiUnavailableError(err)) throw err;
+    console.error('[GeminiService] digitizeMenu Error:', err);
+    if (err instanceof Error && err.message) throw err;
     return [];
   }
 };
 
-export const askAssistant = async (query: string, menu: MenuItem[], cart: CartItem[], loc?: { lat: number, lng: number }) => {
+export const askAssistant = async (
+  query: string,
+  menu: MenuItem[],
+  cart: CartItem[],
+  role?: Role,
+  _loc?: { lat: number; lng: number },
+  audit?: AuditLog[],
+  organizationId?: string | null
+): Promise<{ text: string; links: any[]; code?: typeof SERVER_API_UNAVAILABLE }> => {
+  if (!isServerApiEnabled()) {
+    return {
+      text: SERVER_API_UNAVAILABLE_MESSAGE,
+      links: [],
+      code: SERVER_API_UNAVAILABLE
+    };
+  }
   try {
-    const ai = getClient();
-    const cartSummary = cart.length > 0 ? cart.map(i => `${i.quantity}x ${i.name}`).join(',') : "empty";
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: query,
-      config: {
-        systemInstruction: `Lumina Concierge. Menu: ${menu.length} items. Cart: ${cartSummary}. Friendly tone.`,
-        tools: [{ googleSearch: {} }, { googleMaps: {} }],
-        toolConfig: loc ? { retrievalConfig: { latLng: { latitude: loc.lat, longitude: loc.lng } } } : undefined
-      }
+    const headers = await buildAuthHeaders();
+    if (!headers.Authorization) {
+      return {
+        text: 'An active guest or staff authentication session is required to use Concierge. Please refresh or re-open your QR guest session (ensure Anonymous Sign-In is enabled in Firebase Console).',
+        links: []
+      };
+    }
+    const currentRole: Role = role || 'guest';
+    const compactMenu = menu.map(m => ({
+      id: m.id,
+      name: m.name,
+      status: m.status,
+      visible_to_guest: m.visible_to_guest
+    }));
+    const compactCart = cart.map(i => ({ name: i.name, quantity: i.quantity }));
+    const compactAudit = (audit || []).slice(0, 10).map(l => ({
+      timestamp: l.timestamp,
+      action: l.action,
+      userRole: l.userRole,
+      userIdentifier: l.userIdentifier
+    }));
+
+    const response = await apiFetch('/api/ai/assistant', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        query,
+        menu: compactMenu,
+        cart: compactCart,
+        role: currentRole,
+        audit: compactAudit,
+        organizationId: organizationId || undefined
+      })
     });
-    const links = response.candidates?.[0]?.groundingMetadata?.groundingChunks?.map((c: any) => ({
-      title: c.maps?.title || c.web?.title || 'Info',
-      uri: c.maps?.uri || c.web?.uri
-    })).filter((l: any) => l.uri) || [];
-    return { text: response.text || "No signal received.", links };
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        return {
+          text: 'Your session token is missing or expired. Please sign in or re-open your QR guest session to use Concierge.',
+          links: []
+        };
+      }
+      const errData = await response.json().catch(() => ({}));
+      return {
+        text: typeof errData?.text === 'string' && errData.text ? errData.text : 'Uplink issue. Please try manual input.',
+        links: []
+      };
+    }
+    const data = await response.json();
+    return {
+      text: typeof data?.text === 'string' ? data.text : 'No signal received.',
+      links: Array.isArray(data?.links) ? data.links : []
+    };
   } catch (err) {
-    console.error("[GeminiService] askAssistant Error:", err);
-    return { text: "Uplink issue. Please try manual input.", links: [] };
+    if (isServerApiUnavailableError(err)) {
+      return { text: SERVER_API_UNAVAILABLE_MESSAGE, links: [], code: SERVER_API_UNAVAILABLE };
+    }
+    console.error('[GeminiService] askAssistant Error:', err);
+    return { text: 'Uplink issue. Please try manual input.', links: [] };
   }
 };

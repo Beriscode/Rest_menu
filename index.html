@@ -1,121 +1,166 @@
-
 <!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#6366f1">
+    <meta name="theme-color" content="#0f6a2e">
     <link rel="manifest" href="./manifest.json">
+    <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/3448/3448609.png">
     <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3448/3448609.png">
-    <title>IRSW - Intelligent Operating System</title>
-    <!-- Process Shim for Browser Environment - Must be first -->
+    <title>Intelligent Restaurant system</title>
+    <meta name="description" content="A comprehensive restaurant management system featuring POS, KDS, Admin Dashboard, and AI-driven workflows for menu digitization and voice ordering." />
+    <meta property="og:title" content="Intelligent Restaurant system" />
+    <meta property="og:description" content="A comprehensive restaurant management system featuring POS, KDS, Admin Dashboard, and AI-driven workflows for menu digitization and voice ordering." />
+    <!-- Theme Application Script - Must be before CSS/Tailwind -->
     <script>
-      window.process = window.process || { env: { API_KEY: '' } };
-    </script>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/js/all.min.js"></script>
-    <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            fontFamily: {
-              sans: ['Plus Jakarta Sans', 'sans-serif'],
-            },
-            colors: {
-              brand: {
-                50: '#f5f3ff',
-                100: '#ede9fe',
-                200: '#ddd6fe',
-                500: '#6366f1',
-                600: '#4f46e5',
-                700: '#4338ca',
-                900: '#312e81',
-              }
-            },
-            boxShadow: {
-              'premium': '0 15px 45px -15px rgba(0, 0, 0, 0.08), 0 5px 15px -5px rgba(0, 0, 0, 0.02)',
-              'glow': '0 10px 30px -10px rgba(99, 102, 241, 0.5), 0 0 15px rgba(99, 102, 241, 0.2)',
-            },
-            animation: {
-              'pulse-fast': 'pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-              'float': 'float 4s ease-in-out infinite',
-            },
-            keyframes: {
-              float: {
-                '0%, 100%': { transform: 'translateY(0)' },
-                '50%': { transform: 'translateY(-20px)' },
-              }
-            }
+      (function() {
+        // Create an overlay to display critical uncaught errors
+        window.addEventListener('DOMContentLoaded', () => {
+          const consoleOverlay = document.createElement('div');
+          consoleOverlay.id = 'debug-console';
+          consoleOverlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.95);color:#ef4444;z-index:999999;font-family:monospace;white-space:pre-wrap;padding:30px;overflow-y:auto;display:none;';
+          document.body.appendChild(consoleOverlay);
+        });
+
+        const oldError = console.error;
+        console.error = function(...args) {
+          oldError.apply(console, args);
+        };
+
+        window.addEventListener('error', function(e) {
+          if (e.target && e.target !== window) return;
+          if (!e.message) return;
+          if (e.message === 'Script error.' && !e.error) return; // Ignore noisy cross-origin extension errors
+          if (e.message && e.message.indexOf('ResizeObserver loop') !== -1) {
+            e.stopImmediatePropagation();
+            return;
           }
+          const el = document.getElementById('debug-console');
+          if (el) {
+            el.style.display = 'block';
+            el.innerHTML += '[UNCAUGHT ERROR] ' + e.message + '\n' + (e.error?.stack || '') + '\n';
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          const reasonMsg = String(e.reason && (e.reason.message || e.reason) || '');
+          if (reasonMsg.indexOf('WebSocket') !== -1) return;
+          const el = document.getElementById('debug-console');
+          if (el) {
+            el.style.display = 'block';
+            el.innerHTML += '[UNHANDLED PROMISE REJECTION] ' + e.reason + '\n';
+          }
+        });
+
+        // Pre-boot guard: if a legacy dev Service Worker is controlling a dev/preview host, purge and reload once
+        var host = window.location.hostname || '';
+        var isDevHost = host === 'localhost' || host === '127.0.0.1' || host.indexOf('ais-dev-') === 0;
+        if (isDevHost && 'serviceWorker' in navigator) {
+          var hadController = !!navigator.serviceWorker.controller;
+          navigator.serviceWorker.getRegistrations().then(function(regs) {
+            return Promise.all(regs.map(function(r) { return r.unregister(); }));
+          }).then(function(results) {
+            var cleared = 'caches' in window
+              ? caches.keys().then(function(keys) { return Promise.all(keys.map(function(k) { return caches.delete(k); })); })
+              : Promise.resolve();
+            return cleared.then(function() { return results; });
+          }).then(function(results) {
+            var didUnregister = results && results.some(Boolean);
+            if ((hadController || didUnregister) && !sessionStorage.getItem('irsw_dev_sw_purged')) {
+              sessionStorage.setItem('irsw_dev_sw_purged', '1');
+              window.location.reload();
+            }
+          }).catch(function() {});
         }
-      }
+      })();
     </script>
+    <script>
+      (function() {
+        let theme = 'light';
+        try { theme = localStorage.getItem('irsw_theme') || 'light'; } catch(e) {}
+        if (theme === 'dark') {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+        window.global = window.global || window;
+      })();
+    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
+      html {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
       ::-webkit-scrollbar {
         width: 6px;
         height: 6px;
       }
       ::-webkit-scrollbar-track {
-        background: transparent; 
+        background: transparent;
       }
       ::-webkit-scrollbar-thumb {
-        background: rgba(99, 102, 241, 0.15); 
+        background: rgba(15, 106, 46, 0.28);
         border-radius: 20px;
       }
-      ::-webkit-scrollbar-thumb:hover {
-        background: rgba(99, 102, 241, 0.3); 
+      .dark ::-webkit-scrollbar-thumb {
+        background: rgba(132, 204, 22, 0.32);
       }
       body {
         overscroll-behavior-y: none;
         -webkit-font-smoothing: antialiased;
-        -moz-osx-font-smoothing: grayscale;
-        background-color: #f8fafc;
+        background-color: #f4f7f4;
         overflow: hidden;
         height: 100vh;
         height: -webkit-fill-available;
       }
+      .dark body {
+        background-color: #0a120e;
+      }
       .glass {
-        background: rgba(255, 255, 255, 0.85);
-        backdrop-filter: blur(24px);
-        -webkit-backdrop-filter: blur(24px);
+        background: rgba(255, 255, 255, 0.92);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border: 1px solid rgba(15, 23, 42, 0.12);
+      }
+      .dark .glass {
+        background: rgba(16, 28, 22, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.1);
       }
       .glass-dark {
-        background: rgba(15, 23, 42, 0.95);
-        backdrop-filter: blur(24px);
-        -webkit-backdrop-filter: blur(24px);
+        background: #0b1611;
+        border-right: 1px solid rgba(255, 255, 255, 0.1);
       }
-      .no-scrollbar::-webkit-scrollbar {
-        display: none;
+      .mesh-bg {
+        background: #f4f7f4;
+      }
+      .dark .mesh-bg {
+        background: #0a120e;
       }
       .stagger-in > * {
-        animation: fadeInSlide 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        animation: fadeInSlide 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
         opacity: 0;
       }
       @keyframes fadeInSlide {
-        from { opacity: 0; transform: translateY(20px); }
+        from { opacity: 0; transform: translateY(12px); }
         to { opacity: 1; transform: translateY(0); }
       }
       .pt-safe { padding-top: env(safe-area-inset-top); }
       .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+
+      .premium-text-gradient {
+        background: linear-gradient(135deg, #0f6a2e, #65a30d);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+      }
     </style>
-  <script type="importmap">
-{
-  "imports": {
-    "recharts": "https://aistudiocdn.com/recharts@^3.5.1",
-    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.31.0",
-    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.1/",
-    "react/": "https://aistudiocdn.com/react@^19.2.1/",
-    "react": "https://aistudiocdn.com/react@^19.2.1",
-    "@vitejs/plugin-react": "https://esm.sh/@vitejs/plugin-react@^5.1.2",
-    "vite": "https://esm.sh/vite@^7.2.7"
-  }
-}
-</script>
-</head>
-  <body class="bg-slate-50 text-slate-900 font-sans selection:bg-brand-100 selection:text-brand-900">
+  </head>
+  <body class="mesh-bg text-[#0e1a13] dark:text-[#f0f5f1] font-sans selection:bg-brand-600/20 selection:text-brand-900 dark:selection:text-brand-100">
     <div id="root"></div>
-  </body>
+  <script type="module" src="/index.tsx"></script>
+</body>
 </html>

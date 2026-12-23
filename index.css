@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --app-border: #d0dbd2;
+  --app-muted-foreground: #475569;
+  --app-surface: #ffffff;
+  --app-bg: #f4f7f4;
+  --app-fg: #0e1a13;
+}
+
+.dark {
+  --app-border: #263830;
+  --app-muted-foreground: #94a3b8;
+  --app-surface: #0f1b15;
+  --app-bg: #0a120e;
+  --app-fg: #f0f5f1;
+}
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+
+  /* Ethio telecom Zemen Gebeya-inspired high-contrast emerald palette */
+  --color-brand-50: #eef8f0;
+  --color-brand-100: #d5f0da;
+  --color-brand-200: #ade0b8;
+  --color-brand-300: #77c98a;
+  --color-brand-400: #3ba859;
+  --color-brand-500: #15803d;
+  --color-brand-600: #0f6a2e;
+  --color-brand-700: #0b5324;
+  --color-brand-800: #08401c;
+  --color-brand-900: #062e14;
+  --color-brand-950: #041d0c;
+
+  --color-border: var(--app-border);
+  --color-muted-foreground: var(--app-muted-foreground);
+  --color-surface: var(--app-surface);
+
+  --color-zemen-lime: #84cc16;
+  --color-zemen-lime-strong: #65a30d;
+  --color-zemen-gold: #b45309;
+  --color-zemen-ink: #0e1a13;
+
+  --shadow-premium: 0 8px 20px -8px rgba(10, 26, 16, 0.1), 0 2px 6px -2px rgba(10, 26, 16, 0.05);
+  --shadow-glow: 0 6px 16px -6px rgba(15, 106, 46, 0.32), 0 2px 4px rgba(15, 106, 46, 0.16);
+  --shadow-glow-sm: 0 3px 10px -3px rgba(15, 106, 46, 0.25);
+  --shadow-glass: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+
+  --animate-pulse-fast: pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --animate-float: float 4s ease-in-out infinite;
+  --animate-mesh: mesh 15s ease infinite;
+  --animate-spin-slow: spin 8s linear infinite;
+
+  @keyframes float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-6px); }
+  }
+
+  @keyframes mesh {
+    0%, 100% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  body {
+    @apply bg-[#f4f7f4] text-[#0e1a13] dark:bg-[#0a120e] dark:text-[#f0f5f1] text-[13px] leading-snug transition-colors duration-150;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #0f6a2e;
+    outline-offset: 2px;
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark input:focus-visible,
+  .dark select:focus-visible,
+  .dark textarea:focus-visible {
+    outline: 2px solid #84cc16;
+    outline-offset: 2px;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

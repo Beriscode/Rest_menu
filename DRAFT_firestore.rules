@@ -1,0 +1,362 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Default Deny Safety Net ---
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Functions ---
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'system_admin' ||
+        (userDocExists() &&
+          (userDocData().globalRole == 'system_admin' || userDocData().role == 'system_admin') &&
+          (!('status' in userDocData()) || userDocData().status == 'ACTIVE'))
+      );
+    }
+
+    function getClaimOrgId() {
+      return request.auth.token.organizationId;
+    }
+
+    function getClaimRole() {
+      return request.auth.token.role;
+    }
+
+    function staffDocExists(orgId) {
+      return exists(/databases/$(database)/documents/organizations/$(orgId)/staff/$(request.auth.uid));
+    }
+
+    function staffDocData(orgId) {
+      return get(/databases/$(database)/documents/organizations/$(orgId)/staff/$(request.auth.uid)).data;
+    }
+
+    function membershipDocExists(orgId) {
+      return exists(/databases/$(database)/documents/memberships/$(orgId + "_" + request.auth.uid));
+    }
+
+    function membershipDocData(orgId) {
+      return get(/databases/$(database)/documents/memberships/$(orgId + "_" + request.auth.uid)).data;
+    }
+
+    function isActiveInOrg(orgId) {
+      return staffDocExists(orgId)
+        ? staffDocData(orgId).status == 'ACTIVE'
+        : (membershipDocExists(orgId)
+            ? membershipDocData(orgId).status == 'ACTIVE'
+            : (getClaimOrgId() == orgId && (!userDocExists() || userDocData().status == 'ACTIVE')));
+    }
+
+    function isOrgMember(orgId) {
+      return isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isActiveInOrg(orgId));
+    }
+
+    function getRole(orgId) {
+      return staffDocExists(orgId)
+        ? staffDocData(orgId).role
+        : (membershipDocExists(orgId)
+            ? membershipDocData(orgId).role
+            : (getClaimRole() != null
+                ? getClaimRole()
+                : (userDocExists() ? userDocData().role : null)));
+    }
+
+    function hasAnyRole(orgId, roles) {
+      return isOrgMember(orgId) && (isSuperAdmin() || (getRole(orgId) in roles));
+    }
+
+    function isOrgOwner(orgId) {
+      return hasAnyRole(orgId, ['owner']);
+    }
+
+    function isOrgManager(orgId) {
+      return hasAnyRole(orgId, ['owner', 'manager']);
+    }
+
+    function isOrgStaff(orgId) {
+      return hasAnyRole(orgId, ['owner', 'manager', 'supervisor', 'cashier', 'waiter', 'kitchen']);
+    }
+
+    function isGuest(orgId) {
+      return hasAnyRole(orgId, ['guest']);
+    }
+
+    function isValidUserSelfUpdate() {
+      return (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 150)) &&
+             (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 150)) &&
+             (!('email' in request.resource.data) || (request.resource.data.email is string && request.resource.data.email.size() <= 200)) &&
+             (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40)) &&
+             (!('photoFileName' in request.resource.data) || (request.resource.data.photoFileName is string && request.resource.data.photoFileName.size() <= 255));
+    }
+
+    function isValidUserFile(data) {
+      return data.keys().hasAll(['name', 'storagePath', 'size', 'type', 'uploadedAt']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 255 &&
+             data.storagePath is string && data.storagePath.size() > 0 && data.storagePath.size() <= 512 &&
+             data.size is number && data.size >= 0 &&
+             data.type is string && data.type.size() <= 128;
+    }
+
+    function isValidMembershipCreate(data) {
+      return data.keys().hasAll(['userId', 'organizationId', 'role', 'status']) &&
+             isValidId(data.userId) &&
+             isValidId(data.organizationId) &&
+             data.role in ['system_admin', 'owner', 'manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'] &&
+             data.status in ['ACTIVE', 'PENDING_APPROVAL', 'REJECTED', 'SUSPENDED', 'DISABLED'];
+    }
+
+    function isValidStaffWrite(data, orgId) {
+      return data.keys().hasAll(['organizationId', 'role', 'status']) &&
+             data.organizationId == orgId &&
+             data.role in ['system_admin', 'owner', 'manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'] &&
+             data.status in ['ACTIVE', 'INACTIVE', 'PENDING_APPROVAL', 'SUSPENDED', 'REJECTED'];
+    }
+
+    // --- Global Collections ---
+
+    match /users/{userId} {
+      allow get: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin();
+      allow update: if isAuthenticated() && isValidId(userId) && (
+        isSuperAdmin() ||
+        (request.auth.uid == userId &&
+          isValidUserSelfUpdate() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'role', 'globalRole', 'status', 'organizationId', 'defaultOrganizationId',
+            'registeredByOrg', 'createdAt', 'createdBy'
+          ]))
+      );
+      allow delete: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+
+      match /files/{fileId} {
+        allow get: if isAuthenticated() && isValidId(userId) && isValidId(fileId) && (request.auth.uid == userId || isSuperAdmin());
+        allow list: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+        allow create, update: if isAuthenticated() && isValidId(userId) && isValidId(fileId) &&
+          (request.auth.uid == userId || isSuperAdmin()) &&
+          isValidUserFile(request.resource.data);
+        allow delete: if isAuthenticated() && isValidId(userId) && isValidId(fileId) && (request.auth.uid == userId || isSuperAdmin());
+      }
+    }
+
+    match /memberships/{membershipId} {
+      allow get: if isAuthenticated() && isValidId(membershipId) && (
+        resource.data.userId == request.auth.uid ||
+        isSuperAdmin() ||
+        isOrgManager(resource.data.organizationId)
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow create: if isAuthenticated() && isValidId(membershipId) &&
+        isValidMembershipCreate(request.resource.data) && (
+          isSuperAdmin() ||
+          (isOrgOwner(request.resource.data.organizationId) && request.resource.data.role != 'system_admin') ||
+          (isOrgManager(request.resource.data.organizationId) &&
+            request.resource.data.role in ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'])
+        );
+      allow update: if isAuthenticated() && isValidId(membershipId) && (
+        isSuperAdmin() ||
+        (isOrgOwner(resource.data.organizationId) &&
+          request.resource.data.organizationId == resource.data.organizationId &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.role != 'system_admin') ||
+        (isOrgManager(resource.data.organizationId) &&
+          request.resource.data.organizationId == resource.data.organizationId &&
+          request.resource.data.userId == resource.data.userId &&
+          resource.data.role != 'owner' &&
+          resource.data.role != 'system_admin' &&
+          request.resource.data.role in ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'])
+      );
+      allow delete: if isAuthenticated() && isValidId(membershipId) && (
+        isSuperAdmin() ||
+        isOrgOwner(resource.data.organizationId) ||
+        (isOrgManager(resource.data.organizationId) &&
+          resource.data.role != 'owner' &&
+          resource.data.role != 'system_admin')
+      );
+    }
+
+    // --- Tenant Collections ---
+
+    match /organizations/{orgId} {
+      allow get: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgMember(orgId));
+      allow list: if isSuperAdmin();
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (isValidId(orgId) && isOrgOwner(orgId));
+
+      match /staff/{staffId} {
+        allow get: if isAuthenticated() && isValidId(orgId) && isValidId(staffId) && (
+          isSuperAdmin() || isOrgMember(orgId) || request.auth.uid == staffId
+        );
+        allow list: if isAuthenticated() && isValidId(orgId) && (
+          isSuperAdmin() || isOrgMember(orgId) || resource.data.uid == request.auth.uid
+        );
+        allow create: if isAuthenticated() && isValidId(orgId) && isValidId(staffId) &&
+          isValidStaffWrite(request.resource.data, orgId) && (
+            isSuperAdmin() ||
+            (isOrgOwner(orgId) && request.resource.data.role != 'system_admin') ||
+            (isOrgManager(orgId) && request.resource.data.role in ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'])
+          );
+        allow update: if isAuthenticated() && isValidId(orgId) && isValidId(staffId) && (
+          isSuperAdmin() ||
+          (isOrgOwner(orgId) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['organizationId']) ||
+              request.resource.data.organizationId == orgId) &&
+            request.resource.data.role != 'system_admin') ||
+          (isOrgManager(orgId) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['organizationId']) ||
+              request.resource.data.organizationId == orgId) &&
+            resource.data.role != 'owner' &&
+            resource.data.role != 'system_admin' &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'assignedRoles']) ||
+              request.resource.data.role in ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen', 'viewer'])) ||
+          (request.auth.uid == staffId &&
+            isOrgMember(orgId) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'role', 'assignedRoles', 'status', 'organizationId', 'staffCode', 'uid', 'createdAt', 'createdBy'
+            ]))
+        );
+        allow delete: if isAuthenticated() && isValidId(orgId) && isValidId(staffId) && (
+          isSuperAdmin() ||
+          (isOrgOwner(orgId) && resource.data.role != 'system_admin') ||
+          (isOrgManager(orgId) && resource.data.role != 'owner' && resource.data.role != 'system_admin')
+        );
+      }
+
+      match /menuItems/{itemId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /categories/{categoryId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /inventory/{itemId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+
+        match /stockAdjustments/{adjustmentId} {
+          allow read: if isAuthenticated() && isOrgMember(orgId);
+          allow create: if isSuperAdmin() || isOrgStaff(orgId);
+          allow update, delete: if false;
+        }
+      }
+
+      match /tables/{tableId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /reservations/{reservationId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow create, update: if isAuthenticated() && (isSuperAdmin() || isOrgStaff(orgId));
+        allow delete: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /customers/{customerId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgStaff(orgId);
+      }
+
+      match /orders/{orderId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow create, update: if isAuthenticated() && (isSuperAdmin() || isOrgStaff(orgId) || isGuest(orgId));
+        allow delete: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /payments/{paymentId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || hasAnyRole(orgId, ['owner', 'manager', 'cashier']);
+      }
+
+      match /auditLogs/{logId} {
+        allow read: if isSuperAdmin() || isOrgManager(orgId);
+        allow create: if isAuthenticated() && (isSuperAdmin() || isOrgMember(orgId));
+        allow update, delete: if false;
+      }
+
+      match /subscriptions/{subId} {
+        allow read: if isSuperAdmin() || isOrgOwner(orgId);
+        allow write: if isSuperAdmin();
+      }
+
+      match /recipes/{recipeId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /recipeMappings/{mappingId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /inventoryPostings/{postingId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow create, update: if isSuperAdmin() || isOrgStaff(orgId);
+        allow delete: if isSuperAdmin();
+      }
+
+      match /purchaseOrders/{poId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /inventoryReceipts/{receiptId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /suppliers/{supplierId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /supplierPerformance/{perfId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /purchaseOrderApprovals/{approvalId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /supplierInvoices/{invoiceId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /invoiceMatchResults/{matchId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+
+      match /supplierPayments/{paymentId} {
+        allow read: if isAuthenticated() && isOrgMember(orgId);
+        allow write: if isSuperAdmin() || isOrgManager(orgId);
+      }
+    }
+  }
+}

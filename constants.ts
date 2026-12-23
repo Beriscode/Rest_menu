@@ -1,8 +1,7 @@
-
-import { MenuCategory, MenuItem, Order, OrderStatus, Role, Ingredient, PaymentStatus, Table, TableStatus } from './types';
+import { MenuCategory, MenuItem, Order, OrderStatus, Role, Ingredient, PaymentStatus, Table, TableStatus, MenuItemStatus } from './types';
 
 export const APP_NAME = "IRSW";
-export const RESTAURANT_NAME = "Lumina Dining";
+export const RESTAURANT_NAME = "IRSW";
 
 export const INITIAL_CATEGORIES: MenuCategory[] = [
   { id: 'cat_1', name: 'Starters', icon: 'fa-utensils' },
@@ -18,8 +17,10 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Crispy Calamari',
     description: 'Golden fried squid rings served with tartare sauce.',
     price: 12.50,
-    image: 'https://picsum.photos/200/200?random=1',
+    image: '/src/assets/images/crispy_calamari_1780667595936.png',
+    status: MenuItemStatus.AVAILABLE,
     available: true,
+    visible_to_guest: true,
   },
   {
     id: 'item_2',
@@ -27,8 +28,10 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Classic Cheeseburger',
     description: 'Angus beef patty, cheddar, lettuce, tomato, house sauce.',
     price: 16.00,
-    image: 'https://picsum.photos/200/200?random=2',
+    image: '/src/assets/images/classic_cheeseburger_1780667610885.png',
+    status: MenuItemStatus.AVAILABLE,
     available: true,
+    visible_to_guest: true,
     options: [
       { name: 'Extra Cheese', priceModifier: 1.5 },
       { name: 'Bacon', priceModifier: 2.0 },
@@ -41,8 +44,10 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Truffle Mushroom Risotto',
     description: 'Arborio rice, wild mushrooms, parmesan, truffle oil.',
     price: 22.00,
-    image: 'https://picsum.photos/200/200?random=3',
-    available: false, // Simulating out of stock
+    image: '/src/assets/images/truffle_risotto_1780667627984.png',
+    status: MenuItemStatus.UNAVAILABLE,
+    available: false,
+    visible_to_guest: true,
   },
   {
     id: 'item_4',
@@ -50,8 +55,10 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Craft Cola',
     description: 'Artisanal cola with botanical extracts.',
     price: 4.50,
-    image: 'https://picsum.photos/200/200?random=4',
+    image: '/src/assets/images/craft_cola_1780667642824.png',
+    status: MenuItemStatus.AVAILABLE,
     available: true,
+    visible_to_guest: true,
   },
   {
     id: 'item_5',
@@ -59,20 +66,33 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'New York Cheesecake',
     description: 'Rich and creamy with a berry compote.',
     price: 9.00,
-    image: 'https://picsum.photos/200/200?random=5',
+    image: '/src/assets/images/ny_cheesecake_1780667657677.png',
+    status: MenuItemStatus.AVAILABLE,
     available: true,
+    visible_to_guest: true,
+  },
+  {
+    id: 'item_6',
+    categoryId: 'cat_2',
+    name: 'Grilled Salmon',
+    description: 'Fresh Atlantic salmon fillet served with roasted vegetables and lemon butter sauce.',
+    price: 24.50,
+    image: '/src/assets/images/grilled_salmon_1780667670153.png',
+    status: MenuItemStatus.AVAILABLE,
+    available: true,
+    visible_to_guest: true,
   }
 ];
 
 export const INITIAL_TABLES: Table[] = [
   { id: 't1', number: '01', x: 15, y: 15, capacity: 2, status: TableStatus.AVAILABLE, shape: 'CIRCLE' },
-  { id: 't2', number: '02', x: 35, y: 15, capacity: 4, status: TableStatus.AVAILABLE, shape: 'SQUARE' },
+  { id: 't2', number: '02', x: 35, y: 15, capacity: 4, status: TableStatus.OCCUPIED, shape: 'SQUARE' },
   { id: 't3', number: '03', x: 60, y: 15, capacity: 4, status: TableStatus.OCCUPIED, shape: 'SQUARE' },
   { id: 't4', number: '04', x: 80, y: 15, capacity: 2, status: TableStatus.AVAILABLE, shape: 'CIRCLE' },
-  { id: 't5', number: '05', x: 15, y: 45, capacity: 6, status: TableStatus.AVAILABLE, shape: 'RECTANGLE' },
+  { id: 't5', number: '05', x: 15, y: 45, capacity: 6, status: TableStatus.RESERVED, shape: 'RECTANGLE' },
   { id: 't6', number: '06', x: 50, y: 45, capacity: 4, status: TableStatus.AVAILABLE, shape: 'SQUARE' },
   { id: 't7', number: '07', x: 80, y: 45, capacity: 4, status: TableStatus.PENDING_CLEANING, shape: 'SQUARE' },
-  { id: 't8', number: '08', x: 15, y: 75, capacity: 2, status: TableStatus.AVAILABLE, shape: 'CIRCLE' },
+  { id: 't8', number: '08', x: 15, y: 75, capacity: 2, status: TableStatus.PENDING_CLEANING, shape: 'CIRCLE' },
   { id: 't9', number: '09', x: 35, y: 75, capacity: 4, status: TableStatus.AVAILABLE, shape: 'SQUARE' },
   { id: 't10', number: '10', x: 60, y: 75, capacity: 4, status: TableStatus.AVAILABLE, shape: 'SQUARE' },
   { id: 't11', number: '11', x: 80, y: 75, capacity: 2, status: TableStatus.AVAILABLE, shape: 'CIRCLE' },
@@ -91,12 +111,13 @@ export const INITIAL_INGREDIENTS: Ingredient[] = [
 export const MOCK_ORDERS: Order[] = [
   {
     id: 'ord_123',
+    customerName: 'Guest',
     tableId: '04',
     status: OrderStatus.PREPARING,
     paymentStatus: PaymentStatus.PENDING,
     total: 16.00,
     timestamp: Date.now() - 1000 * 60 * 5, // 5 mins ago
-    createdBy: Role.WAITER,
+    createdBy: 'service',
     items: [
       {
         ...INITIAL_MENU[1],
@@ -108,12 +129,13 @@ export const MOCK_ORDERS: Order[] = [
   },
   {
     id: 'ord_124',
+    customerName: 'Guest',
     tableId: '02',
     status: OrderStatus.READY,
-    paymentStatus: PaymentStatus.PAID,
+    paymentStatus: PaymentStatus.PENDING,
     total: 31.00,
     timestamp: Date.now() - 1000 * 60 * 15, // 15 mins ago
-    createdBy: Role.WAITER,
+    createdBy: 'service',
     items: [
         {
           ...INITIAL_MENU[2],
@@ -127,6 +149,30 @@ export const MOCK_ORDERS: Order[] = [
           quantity: 1,
           selectedOptions: []
         }
+    ]
+  },
+  {
+    id: 'ord_125',
+    customerName: 'Guest',
+    tableId: '01',
+    status: OrderStatus.PENDING,
+    paymentStatus: PaymentStatus.PENDING,
+    total: 45.50,
+    timestamp: Date.now() - 1000 * 60 * 120, // 2 hours ago
+    createdBy: 'guest',
+    items: [
+      {
+        ...INITIAL_MENU[5],
+        cartId: 'mock_cart_4',
+        quantity: 1,
+        selectedOptions: []
+      },
+      {
+        ...INITIAL_MENU[0],
+        cartId: 'mock_cart_5',
+        quantity: 2,
+        selectedOptions: []
+      }
     ]
   }
 ];

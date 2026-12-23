@@ -1,9 +1,11 @@
 {
-  "name": "IRSW - Intelligent Restaurant Workflow",
+  "name": "Intelligent Restaurant system",
   "description": "A comprehensive restaurant management system featuring POS, KDS, Admin Dashboard, and AI-driven workflows for menu digitization and voice ordering.",
   "requestFramePermissions": [
     "camera",
-    "microphone",
-    "geolocation"
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }

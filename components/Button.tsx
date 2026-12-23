@@ -16,20 +16,20 @@ export const Button: React.FC<ButtonProps> = ({
   className = '', 
   ...props 
 }) => {
-  const baseStyles = "inline-flex items-center justify-center rounded-lg font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
-  
+  const baseStyles = "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0a120e] disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer";
+
   const variants = {
-    primary: "bg-brand-600 text-white hover:bg-brand-700 focus:ring-brand-500",
-    secondary: "bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-brand-500",
-    danger: "bg-red-600 text-white hover:bg-red-700 focus:ring-red-500",
-    success: "bg-green-600 text-white hover:bg-green-700 focus:ring-green-500",
-    ghost: "text-gray-600 hover:bg-gray-100 hover:text-gray-900",
+    primary: "bg-brand-600 text-white border border-brand-700 hover:bg-brand-700 focus-visible:ring-brand-600 dark:bg-[#84cc16] dark:text-[#0a140d] dark:border-[#65a30d] dark:hover:bg-[#9be034] dark:focus-visible:ring-[#84cc16]",
+    secondary: "bg-white text-slate-900 border border-border hover:bg-slate-100 hover:border-slate-400 focus-visible:ring-brand-600 dark:bg-[#16241d] dark:text-slate-100 dark:border-[#324a3e] dark:hover:bg-[#1e3127] dark:focus-visible:ring-[#84cc16]",
+    danger: "bg-red-700 text-white border border-red-800 hover:bg-red-800 focus-visible:ring-red-700 dark:bg-red-600 dark:border-red-500 dark:hover:bg-red-500",
+    success: "bg-emerald-700 text-white border border-emerald-800 hover:bg-emerald-800 focus-visible:ring-emerald-700 dark:bg-emerald-600 dark:border-emerald-500 dark:hover:bg-emerald-500",
+    ghost: "text-slate-700 hover:bg-slate-200/70 hover:text-slate-950 focus-visible:ring-brand-600 dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-white",
   };
 
   const sizes = {
-    sm: "px-3 py-1.5 text-sm",
-    md: "px-4 py-2 text-sm",
-    lg: "px-6 py-3 text-base",
+    sm: "h-8 px-2.5 text-xs",
+    md: "h-9 px-3.5 text-sm",
+    lg: "h-10 px-4 text-sm",
   };
 
   return (
@@ -39,9 +39,9 @@ export const Button: React.FC<ButtonProps> = ({
       {...props}
     >
       {isLoading ? (
-        <i className="fas fa-circle-notch fa-spin mr-2" />
+        <i className="fas fa-circle-notch fa-spin text-xs shrink-0" />
       ) : icon ? (
-        <i className={`fas ${icon} ${children ? 'mr-2' : ''}`} />
+        <i className={`fas ${icon} text-xs shrink-0`} />
       ) : null}
       {children}
     </button>
