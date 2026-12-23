@@ -51,7 +51,7 @@ const AuthView: React.FC<AuthViewProps> = ({ onLogin }) => {
 
     const handleRoleSelect = (role: Role) => {
         setSelectedRole(role);
-        if (role === Role.CUSTOMER) {
+        if (role === 'guest') {
             setStep('GUEST_CUSTOMIZE');
         } else {
             setStep('STAFF_FORM');
@@ -75,17 +75,17 @@ const AuthView: React.FC<AuthViewProps> = ({ onLogin }) => {
       onLogin({
         name: guestData.name || 'Anonymous Guest',
         phone: '',
-        role: Role.CUSTOMER,
+        role: 'guest',
         guestAvatar: guestData.avatar,
         guestColor: guestData.color
       });
     };
 
     const roles = [
-      { id: Role.ADMIN, icon: 'fa-user-shield', label: 'Admin', color: 'bg-indigo-50 text-indigo-600' },
-      { id: Role.WAITER, icon: 'fa-user-tie', label: 'Service', color: 'bg-emerald-50 text-emerald-600' },
-      { id: Role.KITCHEN, icon: 'fa-fire-burner', label: 'Kitchen', color: 'bg-orange-50 text-orange-600' },
-      { id: Role.CUSTOMER, icon: 'fa-users', label: 'Guest', color: 'bg-rose-50 text-rose-600' },
+      { id: 'manager' as Role, icon: 'fa-user-shield', label: 'Admin', color: 'bg-indigo-50 text-indigo-600' },
+      { id: 'waiter' as Role, icon: 'fa-user-tie', label: 'Service', color: 'bg-emerald-50 text-emerald-600' },
+      { id: 'kitchen' as Role, icon: 'fa-fire-burner', label: 'Kitchen', color: 'bg-orange-50 text-orange-600' },
+      { id: 'guest' as Role, icon: 'fa-users', label: 'Guest', color: 'bg-rose-50 text-rose-600' },
     ];
 
     return (
