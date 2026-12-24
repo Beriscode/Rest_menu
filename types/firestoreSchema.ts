@@ -42,6 +42,9 @@ export interface OrganizationDoc extends Omit<BaseDocument, 'organizationId'> {
     currency: string;
     timezone: string;
     taxRate: number;
+    customDepartments?: string[];
+    customPositions?: string[];
+    branches?: string[];
   };
 }
 
@@ -65,20 +68,90 @@ export interface OrganizationUserDoc extends BaseDocument {
   branchIds?: string[]; // Array of branch IDs this user has access to (if empty, implicit access to all)
 }
 
+export interface StaffAddressDoc {
+  country?: string;
+  region?: string;
+  city?: string;
+  subCityWoreda?: string;
+  kebele?: string;
+  specificAddress?: string;
+}
+
+export interface StaffPermanentAddressDoc {
+  country?: string;
+  region?: string;
+  city?: string;
+  specificAddress?: string;
+}
+
+export interface StaffEmergencyContactDoc {
+  name?: string;
+  relationship?: string;
+  phone?: string;
+}
+
+export type StaffEmploymentType = 'Permanent' | 'Contract' | 'Temporary' | 'Part-time' | 'Casual';
+export type StaffEmploymentStatus = 'Active' | 'On Leave' | 'Suspended' | 'Terminated' | 'Resigned';
+
 export interface StaffDoc extends BaseDocument {
-  uid?: string; 
+  uid?: string;
   firstName: string;
+  middleName?: string;
   lastName: string;
   displayName: string;
   email: string;
   staffCode: string;
   role: string;
   status: 'ACTIVE' | 'INACTIVE' | 'PENDING_APPROVAL' | 'SUSPENDED' | 'REJECTED';
-  
-  phone?: string;
+
+  // A. Personal Information
+  gender?: 'Male' | 'Female' | 'Other' | 'Prefer not to say' | '';
+  dateOfBirth?: string;
+  nationality?: string;
+  maritalStatus?: string;
   avatarUrl?: string;
+  photoStoragePath?: string;
+
+  // B. Contact Information
+  phone?: string;
+  alternativePhone?: string;
+  currentAddress?: StaffAddressDoc;
+  permanentAddress?: StaffPermanentAddressDoc;
+  permanentSameAsCurrent?: boolean;
+  emergencyContact?: StaffEmergencyContactDoc;
+
+  // C. Employment Details
+  employeeId?: string;
+  position?: string;
+  department?: string;
+  dutyStation?: string;
+  workAssignment?: string;
+  employmentType?: StaffEmploymentType;
+  employmentStatus?: StaffEmploymentStatus;
+  dateOfJoining?: string;
+  employmentEndDate?: string;
+  supervisorId?: string;
+  supervisorName?: string;
+  workSchedule?: string;
+
+  // D. Identification and Qualifications
+  nationalIdOrPassport?: string;
+  educationQualification?: string;
+  skills?: string;
+  certifications?: string;
+  previousExperience?: string;
+  notes?: string;
+
+  // E. Account and Permissions
+  hasLoginAccount?: boolean;
+  linkedUserId?: string | null;
   lastLogin?: number;
   pinEnabled?: boolean;
+
+  // Archive metadata (kept separate from hard delete for audit history)
+  archived?: boolean;
+  archivedAt?: number | null;
+  archivedBy?: string;
 }
 
 export interface CategoryDoc extends BaseDocument {

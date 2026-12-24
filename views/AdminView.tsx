@@ -28,6 +28,8 @@ import { D3RevenueTrendChart } from '../components/D3RevenueTrendChart';
 import { D3HourlySalesChart } from '../components/D3HourlySalesChart';
 import { RechartsOrderVolumeTrends } from '../components/RechartsOrderVolumeTrends';
 import { StaffActivityLog } from '../components/StaffActivityLog';
+import { PersonnelDirectoryPanel } from '../components/PersonnelDirectoryPanel';
+import { StaffProfileFormValues } from '../components/PersonnelFormModal';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
@@ -60,6 +62,13 @@ interface AdminViewProps {
     onUpdateStaffStatus?: (phone: string, status: UserStatus) => Promise<void> | void;
     onUpdateStaffRole?: (staffId: string, role: Role) => Promise<void> | void;
     onRegisterStaff?: (name: string, email: string, role: Role, password: string) => Promise<void>;
+    onSaveStaffProfile?: (values: StaffProfileFormValues) => Promise<void>;
+    onArchiveStaffProfile?: (staff: UserProfile, archived: boolean) => Promise<void>;
+    onSavePersonnelSettings?: (next: {
+        customDepartments: string[];
+        customPositions: string[];
+        branches: string[];
+    }) => Promise<void>;
     currentUserRole?: Role;
     onCreateIngredient?: (ing: Partial<Ingredient>) => void;
     onUpdateIngredient?: (id: string, updates: Partial<Ingredient>) => void;
@@ -506,6 +515,9 @@ const AdminView: React.FC<AdminViewProps> = ({
     onUpdateStaffStatus,
     onUpdateStaffRole,
     onRegisterStaff,
+    onSaveStaffProfile,
+    onArchiveStaffProfile,
+    onSavePersonnelSettings,
     onAddMenuItems,
     currentUserRole,
     onCreateIngredient,
@@ -1306,7 +1318,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     }, [subscriptions, billingStatus?.subscriptions]);
 
     const pendingStaff = useMemo(() => {
-        return staffDirectory.filter(s => s.status === UserStatus.PENDING_APPROVAL);
+        return staffDirectory.filter(s => !s.archived && s.status === UserStatus.PENDING_APPROVAL);
     }, [staffDirectory]);
 
     const filteredMenu = useMemo(() => {
@@ -1745,223 +1757,22 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                 {activeSection === 'ADMIN_STAFF' && canManagePersonnel && (
                     <div className="w-full flex flex-col gap-4 pb-6">
-                        <div className="bg-white dark:bg-[#0e1b14] p-5 sm:p-7 rounded-3xl border border-slate-200 dark:border-[#263830] shadow-sm">
-                            <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white uppercase tracking-tight mb-5">Register New Personnel</h3>
-                            {staffRegError && (
-                                <div className="mb-5 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/60 text-rose-800 dark:text-rose-100 px-4 py-3 rounded-xl text-xs font-bold flex items-center gap-3">
-                                    <i className="fas fa-circle-exclamation shrink-0"></i>
-                                    <span>{staffRegError}</span>
-                                </div>
-                            )}
-                            {staffRegSuccess && (
-                                <div className="mb-5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-500/60 text-emerald-900 dark:text-emerald-100 px-4 py-3 rounded-xl text-xs font-bold flex items-center gap-3">
-                                    <i className="fas fa-circle-check shrink-0"></i>
-                                    <span>{staffRegSuccess}</span>
-                                </div>
-                            )}
-                            <form 
-                                onSubmit={async (e) => {
-                                    e.preventDefault();
-                                    setStaffRegError(null);
-                                    setStaffRegSuccess(null);
-                                    const form = e.currentTarget;
-                                    const formData = new FormData(form);
-                                    const name = (formData.get('name') as string || '').trim();
-                                    const email = (formData.get('email') as string || '').trim();
-                                    const role = formData.get('role') as Role;
-                                    const password = formData.get('password') as string;
-                                    
-                                    if (name && email && role && password && onRegisterStaff) {
-                                        setIsRegisteringStaff(true);
-                                        try {
-                                            await onRegisterStaff(name, email, role, password);
-                                            form.reset();
-                                            setStaffRegSuccess(`Staff account provisioned for ${name} (${role}).`);
-                                        } catch (err: any) {
-                                            setStaffRegError(err instanceof Error ? err.message : String(err));
-                                        } finally {
-                                            setIsRegisteringStaff(false);
-                                        }
-                                    }
-                                }}
-                                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end"
-                            >
-                                <div className="space-y-1.5">
-                                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">Full Name</label>
-                                    <input required name="name" type="text" className="w-full bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 outline-none focus:border-brand-600 dark:focus:border-[#84cc16] transition-colors" placeholder="e.g. John Doe" />
-                                </div>
-                                <div className="space-y-1.5">
-                                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">Secure Link (Email)</label>
-                                    <input required name="email" type="email" className="w-full bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 outline-none focus:border-brand-600 dark:focus:border-[#84cc16] transition-colors" placeholder="crew@example.com" />
-                                </div>
-                                <div className="space-y-1.5">
-                                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">Assigned Role</label>
-                                    <select required name="role" className="w-full bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white outline-none focus:border-brand-600 dark:focus:border-[#84cc16] transition-colors">
-                                        {roleDefinitions
-                                          .filter(r => r.id !== 'system_admin' && (currentUserRole !== 'manager' || r.id !== 'owner'))
-                                          .map(r => (
-                                            <option key={r.id} value={r.id}>{r.name}</option>
-                                          ))}
-                                    </select>
-                                </div>
-                                <div className="space-y-1.5">
-                                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider block">Passphrase</label>
-                                    <input required name="password" type="password" minLength={6} title="6+ characters" className="w-full bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 outline-none focus:border-brand-600 dark:focus:border-[#84cc16] transition-colors" placeholder="••••••••" />
-                                </div>
-                                <Button type="submit" isLoading={isRegisteringStaff} className="h-[44px] rounded-xl font-bold uppercase text-xs tracking-wider shadow-glow">
-                                    <i className="fas fa-user-plus mr-2"></i> Register
-                                </Button>
-                            </form>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 animate-in fade-in duration-500">
-                            {staffDirectory.map(staff => {
-                                const staffTargetId = staff.uid || '';
-                                const canManageTarget = Boolean(staffTargetId) && staffTargetId !== userId && !(currentUserRole === 'manager' && (staff.role === 'owner' || staff.role === 'system_admin')) && !(currentUserRole !== 'system_admin' && staff.role === 'system_admin');
-                                const assignableRoles = roleDefinitions.filter(r =>
-                                  r.id !== 'guest' &&
-                                  (r.id !== 'system_admin' || currentUserRole === 'system_admin') &&
-                                  (currentUserRole !== 'manager' || r.id !== 'owner')
-                                );
-                                const isUpdatingThisStaff = updatingStaffId === staffTargetId;
-                                const activeMemberShift = shifts.find(
-                                  s => s.staffId === staffTargetId && (s.status === ShiftStatus.ACTIVE || s.status === ShiftStatus.ON_BREAK)
-                                );
-                                return (
-                                <div key={staff.uid || staff.staffCode || staff.email || staff.phone} className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] border border-slate-100 dark:border-slate-800 shadow-premium flex flex-col group transition-all hover:-translate-y-1">
-                                    <div className="flex items-center gap-6 mb-8">
-                                        <div className="w-16 h-16 bg-brand-50 dark:bg-brand-900/20 text-brand-600 dark:text-brand-400 rounded-3xl flex items-center justify-center text-2xl font-black shadow-sm border border-brand-100 dark:border-brand-800">
-                                            {staff.name.charAt(0)}
-                                        </div>
-                                        <div className="min-w-0 flex-1">
-                                            <h4 className="font-black text-xl text-slate-900 dark:text-white uppercase tracking-tighter leading-none mb-2 truncate">{staff.name}</h4>
-                                            <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest truncate">{staff.email || staff.phone || staff.staffCode}</p>
-                                            <div className="mt-2">
-                                              <span
-                                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[8px] font-black uppercase tracking-widest border ${
-                                                  activeMemberShift
-                                                    ? activeMemberShift.status === ShiftStatus.ON_BREAK
-                                                      ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                                                      : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-                                                }`}
-                                              >
-                                                <span
-                                                  className={`w-1.5 h-1.5 rounded-full ${
-                                                    activeMemberShift
-                                                      ? activeMemberShift.status === ShiftStatus.ON_BREAK
-                                                        ? 'bg-amber-500 animate-pulse'
-                                                        : 'bg-emerald-500 animate-pulse'
-                                                      : 'bg-slate-400'
-                                                  }`}
-                                                />
-                                                {activeMemberShift
-                                                  ? activeMemberShift.status === ShiftStatus.ON_BREAK
-                                                    ? `On Break • ${activeMemberShift.stationName || 'Terminal'}`
-                                                    : `On Shift • ${activeMemberShift.stationName || 'Terminal'}`
-                                                  : 'Off Shift'}
-                                              </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="bg-slate-50 dark:bg-slate-800 p-6 rounded-[2rem] border border-slate-100 dark:border-slate-700 mb-8 space-y-4">
-                                        <div className="flex justify-between items-center gap-3">
-                                            <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">Assigned Role</span>
-                                            {canManageTarget && onUpdateStaffRole ? (
-                                                <select
-                                                    aria-label={`Change role for ${staff.name}`}
-                                                    disabled={isUpdatingThisStaff}
-                                                    value={staff.role}
-                                                    onChange={async (e) => {
-                                                        const nextRole = e.target.value as Role;
-                                                        if (!staffTargetId || nextRole === staff.role) return;
-                                                        setUpdatingStaffId(staffTargetId);
-                                                        try {
-                                                            await onUpdateStaffRole(staffTargetId, nextRole);
-                                                        } finally {
-                                                            setUpdatingStaffId(null);
-                                                        }
-                                                    }}
-                                                    className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[10px] font-black uppercase tracking-widest text-brand-600 dark:text-brand-400 outline-none focus:border-brand-500 disabled:opacity-50"
-                                                >
-                                                    {assignableRoles.map(r => (
-                                                        <option key={r.id} value={r.id}>{r.name}</option>
-                                                    ))}
-                                                    {!assignableRoles.some(r => r.id === staff.role) && (
-                                                        <option value={staff.role}>{staff.role}</option>
-                                                    )}
-                                                </select>
-                                            ) : (
-                                                <span className="px-3 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[9px] font-black uppercase tracking-widest text-brand-600 dark:text-brand-400">{staff.role}</span>
-                                            )}
-                                        </div>
-                                        <div className="flex justify-between items-center">
-                                            <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">Protocol status</span>
-                                            <span className={`text-[9px] font-black uppercase tracking-widest ${staff.status === UserStatus.ACTIVE ? 'text-emerald-500' : staff.status === UserStatus.PENDING_APPROVAL ? 'text-amber-500 animate-pulse' : 'text-rose-500'}`}>
-                                                {staff.status.replace(/_/g, ' ')}
-                                            </span>
-                                        </div>
-                                    </div>
-                                    {staff.status === UserStatus.PENDING_APPROVAL && (
-                                        <div className="grid grid-cols-2 gap-4 mt-auto">
-                                            <button 
-                                                disabled={!canManageTarget || isUpdatingThisStaff}
-                                                onClick={async () => {
-                                                    if (!staffTargetId || !onUpdateStaffStatus) return;
-                                                    setUpdatingStaffId(staffTargetId);
-                                                    try { await onUpdateStaffStatus(staffTargetId, UserStatus.REJECTED); } finally { setUpdatingStaffId(null); }
-                                                }}
-                                                className="h-14 rounded-2xl border-2 border-rose-100 dark:border-rose-900 text-rose-500 font-black uppercase text-[10px] tracking-widest hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-                                            >
-                                                Reject
-                                            </button>
-                                            <button 
-                                                disabled={!canManageTarget || isUpdatingThisStaff}
-                                                onClick={async () => {
-                                                    if (!staffTargetId || !onUpdateStaffStatus) return;
-                                                    setUpdatingStaffId(staffTargetId);
-                                                    try { await onUpdateStaffStatus(staffTargetId, UserStatus.ACTIVE); } finally { setUpdatingStaffId(null); }
-                                                }}
-                                                className="h-14 rounded-2xl bg-brand-600 text-white font-black uppercase text-[10px] tracking-widest shadow-lg hover:bg-brand-700 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-                                            >
-                                                Authorize
-                                            </button>
-                                        </div>
-                                    )}
-                                    {staff.status === UserStatus.ACTIVE && (
-                                        <div className="mt-auto">
-                                            <button 
-                                                disabled={!canManageTarget || isUpdatingThisStaff}
-                                                onClick={async () => {
-                                                    if (!staffTargetId || !onUpdateStaffStatus) return;
-                                                    setUpdatingStaffId(staffTargetId);
-                                                    try { await onUpdateStaffStatus(staffTargetId, UserStatus.SUSPENDED); } finally { setUpdatingStaffId(null); }
-                                                }}
-                                                className="w-full h-14 rounded-2xl border-2 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-black uppercase text-[10px] tracking-widest hover:bg-slate-50 dark:hover:bg-slate-800 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-                                            >
-                                                {staffTargetId === userId ? 'Active Session' : isUpdatingThisStaff ? 'Updating...' : 'Deactivate'}
-                                            </button>
-                                        </div>
-                                    )}
-                                    {(staff.status === UserStatus.SUSPENDED || staff.status === UserStatus.REJECTED) && (
-                                        <div className="mt-auto">
-                                            <button 
-                                                disabled={!canManageTarget || isUpdatingThisStaff}
-                                                onClick={async () => {
-                                                    if (!staffTargetId || !onUpdateStaffStatus) return;
-                                                    setUpdatingStaffId(staffTargetId);
-                                                    try { await onUpdateStaffStatus(staffTargetId, UserStatus.ACTIVE); } finally { setUpdatingStaffId(null); }
-                                                }}
-                                                className="w-full h-14 rounded-2xl border-2 border-emerald-200 dark:border-emerald-900/50 text-emerald-600 dark:text-emerald-500 font-black uppercase text-[10px] tracking-widest hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-                                            >
-                                                {isUpdatingThisStaff ? 'Updating...' : 'Reactivate'}
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                                );
-                            })}
-                        </div>
+                        {onSaveStaffProfile && (
+                            <PersonnelDirectoryPanel
+                                staffDirectory={staffDirectory}
+                                roleDefinitions={roleDefinitions}
+                                shifts={shifts}
+                                currentUserRole={currentUserRole}
+                                currentUserId={userId}
+                                currentUserName={currentUserName}
+                                organizationProfile={organizationProfile}
+                                onSaveStaffProfile={onSaveStaffProfile}
+                                onUpdateStaffStatus={onUpdateStaffStatus}
+                                onUpdateStaffRole={onUpdateStaffRole}
+                                onArchiveStaffProfile={onArchiveStaffProfile}
+                                onSavePersonnelSettings={onSavePersonnelSettings}
+                            />
+                        )}
 
                         {/* Live Shift Attendance & Cash Drawer Oversight */}
                         <div className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] border border-slate-100 dark:border-slate-800 shadow-premium space-y-6">

@@ -1,6 +1,20 @@
 import { auth, storage } from '../lib/firebase';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { firestore } from './firestoreService';
+
+export interface StaffPhotoUploadResult {
+  url: string;
+  storagePath: string;
+}
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_STAFF_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export interface UserFile {
   id: string;
@@ -95,3 +109,62 @@ export const downloadUserFile = async (fileId: string): Promise<void> => {
     document.body.removeChild(link);
   }
 };
+
+export const uploadStaffPhoto = async (
+  organizationId: string,
+  staffId: string,
+  file: File
+): Promise<StaffPhotoUploadResult> => {
+  if (!auth?.currentUser) {
+    throw new Error('You must be signed in to upload a staff profile photo.');
+  }
+  if (!storage) {
+    throw new Error('Firebase Storage is not initialized on this project.');
+  }
+  if (!ALLOWED_IMAGE_TYPES.has(file.type.toLowerCase())) {
+    throw new Error('Please upload a valid image file (JPG, PNG, WebP, or GIF).');
+  }
+  if (file.size > MAX_STAFF_PHOTO_BYTES) {
+    throw new Error('Profile photo must be 5 MB or smaller.');
+  }
+
+  const fileId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+  const storagePath = `organizations/${organizationId}/staff_photos/${staffId}/${fileId}_${safeName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    await uploadBytes(storageRef, file, {
+      contentType: file.type,
+      customMetadata: {
+        organizationId,
+        staffId,
+        uploadedBy: auth.currentUser.uid,
+      },
+    });
+    const url = await getDownloadURL(storageRef);
+    return { url, storagePath };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'storage/unauthorized') {
+      throw new Error('Firebase Storage denied this upload. Check Storage security rules for organizations/{orgId}/staff_photos/.');
+    }
+    throw new Error(err?.message || 'Failed to upload staff profile photo.');
+  }
+};
+
+export const deleteStaffPhoto = async (storagePath?: string | null): Promise<void> => {
+  if (!storagePath || !storage || !auth?.currentUser) return;
+  try {
+    const storageRef = ref(storage, storagePath);
+    await deleteObject(storageRef);
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code !== 'storage/object-not-found') {
+      console.warn('[Storage] Unable to delete previous staff photo:', err?.message || err);
+    }
+  }
+};
+

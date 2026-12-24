@@ -32,7 +32,7 @@ import {
   OrganizationStatus,
   SubscriptionRecord
 } from './types';
-import { doc as firestoreDoc, onSnapshot as firestoreOnSnapshot } from 'firebase/firestore';
+import { doc as firestoreDoc, onSnapshot as firestoreOnSnapshot, updateDoc as firestoreUpdateDoc } from 'firebase/firestore';
 import { db as firestoreDb } from './lib/firebase';
 import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
 import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from './lib/hostingCapabilities';
@@ -73,6 +73,13 @@ import {
 } from './components/Modals';
 import { QRScannerModal } from './components/QRScannerModal';
 import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawerModal';
+import { StaffProfileFormValues } from './components/PersonnelFormModal';
+import { uploadStaffPhoto, deleteStaffPhoto } from './services/fileService';
+import {
+  generateStaffDocumentId,
+  getStaffDisplayName,
+  mapEmploymentStatusToUserStatus,
+} from './shared/personnelConstants';
 
 const POSView = React.lazy(() => import('./views/POSView'));
 const KDSView = React.lazy(() => import('./views/KDSView'));
@@ -408,7 +415,7 @@ const App = () => {
     occupiedTables: tables.filter(t => t.status === TableStatus.OCCUPIED).length,
     feedbackCount: 0,
     pendingReservations: 0,
-    pendingStaff: staffList.filter(s => s.status === UserStatus.PENDING_APPROVAL).length,
+    pendingStaff: staffList.filter(s => !s.archived && s.status === UserStatus.PENDING_APPROVAL).length,
     activeTasks: tasks.filter(t => t.status !== TaskStatus.COMPLETED).length,
   }), [activeOrders, tables, staffList, tasks, ingredients]);
 
@@ -827,18 +834,65 @@ const App = () => {
     const unsubscribeStaff = !isRestrictedNonStaff ? firestore.staff.subscribe(
       user.organizationId,
       (data) => {
-        const mappedStaff: UserProfile[] = data.map(doc => ({
-          uid: doc.uid || doc.id,
-          name: doc.displayName || doc.firstName + ' ' + doc.lastName,
-          firstName: doc.firstName,
-          lastName: doc.lastName,
-          email: doc.email,
-          phone: doc.phone || '',
-          role: doc.role as any,
-          status: doc.status as any,
-          staffCode: doc.staffCode,
-          photoFileName: doc.avatarUrl,
-        }));
+        const mappedStaff: UserProfile[] = data.map(doc => {
+          const isLinked =
+            typeof doc.hasLoginAccount === 'boolean'
+              ? doc.hasLoginAccount
+              : Boolean(doc.uid && !doc.id.startsWith('emp_'));
+          return {
+            id: doc.id,
+            uid: doc.uid || (isLinked ? doc.id : undefined),
+            organizationId: doc.organizationId,
+            branchId: doc.branchId,
+            name: doc.displayName || `${doc.firstName || ''} ${doc.lastName || ''}`.trim() || 'Unnamed Staff',
+            displayName: doc.displayName,
+            firstName: doc.firstName,
+            middleName: doc.middleName,
+            lastName: doc.lastName,
+            email: doc.email,
+            phone: doc.phone || '',
+            alternativePhone: doc.alternativePhone,
+            role: doc.role as any,
+            status: doc.status as any,
+            staffCode: doc.staffCode,
+            employeeId: doc.employeeId,
+            gender: doc.gender,
+            dateOfBirth: doc.dateOfBirth,
+            nationality: doc.nationality,
+            maritalStatus: doc.maritalStatus,
+            photoFileName: doc.avatarUrl,
+            photoStoragePath: doc.photoStoragePath,
+            currentAddress: doc.currentAddress,
+            permanentAddress: doc.permanentAddress,
+            permanentSameAsCurrent: doc.permanentSameAsCurrent,
+            emergencyContact: doc.emergencyContact,
+            position: doc.position,
+            department: doc.department,
+            dutyStation: doc.dutyStation,
+            workAssignment: doc.workAssignment,
+            employmentType: doc.employmentType,
+            employmentStatus: doc.employmentStatus,
+            dateOfJoining: doc.dateOfJoining,
+            employmentEndDate: doc.employmentEndDate,
+            supervisorId: doc.supervisorId,
+            supervisorName: doc.supervisorName,
+            workSchedule: doc.workSchedule,
+            nationalIdOrPassport: doc.nationalIdOrPassport,
+            educationQualification: doc.educationQualification,
+            skills: doc.skills,
+            certifications: doc.certifications,
+            previousExperience: doc.previousExperience,
+            notes: doc.notes,
+            hasLoginAccount: isLinked,
+            linkedUserId: doc.linkedUserId ?? (isLinked ? doc.uid || doc.id : null),
+            archived: Boolean(doc.archived),
+            archivedAt: doc.archivedAt ?? null,
+            archivedBy: doc.archivedBy,
+            createdBy: doc.createdBy,
+            createdAt: doc.createdAt,
+            updatedAt: doc.updatedAt,
+          };
+        });
         setStaffList(mappedStaff);
         setStaffLoading(false);
         setStaffError(null);
@@ -1012,7 +1066,8 @@ const App = () => {
                 contactEmail: d.contactEmail,
                 billingProviderId: d.billingProviderId || null,
                 trialEndsAt: typeof d.trialEndsAt === 'number' ? d.trialEndsAt : null,
-                updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : null
+                updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : null,
+                settings: d.settings && typeof d.settings === 'object' ? d.settings : undefined,
               });
             } else {
               setOrgProfile(null);
@@ -2185,9 +2240,15 @@ const App = () => {
     }
 
     const performedBy = user.uid || 'SYSTEM';
+    const targetRecord = staffList.find(s => s.id === staffId || s.uid === staffId);
+    const hasLinkedAccount = targetRecord
+      ? (typeof targetRecord.hasLoginAccount === 'boolean'
+          ? targetRecord.hasLoginAccount
+          : Boolean(targetRecord.uid && !targetRecord.id?.startsWith('emp_')))
+      : !staffId.startsWith('emp_');
     let updatedViaFunction = false;
 
-    if (functions) {
+    if (functions && hasLinkedAccount) {
       try {
         const callUpdateStatus = httpsCallable(functions, 'updateStaffStatus');
         await callUpdateStatus({
@@ -2244,7 +2305,7 @@ const App = () => {
     }
 
     showQRToast(`Staff status updated to ${status.replace(/_/g, ' ')}.`, 'success');
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, staffList, hasPermission, logAction, showQRToast]);
 
   const handleUpdateStaffRole = useCallback(async (staffId: string, newRole: Role) => {
     if (!user?.organizationId || !staffId || !newRole) return;
@@ -2270,9 +2331,15 @@ const App = () => {
     }
 
     const performedBy = user.uid || 'SYSTEM';
+    const targetRecord = staffList.find(s => s.id === staffId || s.uid === staffId);
+    const hasLinkedAccount = targetRecord
+      ? (typeof targetRecord.hasLoginAccount === 'boolean'
+          ? targetRecord.hasLoginAccount
+          : Boolean(targetRecord.uid && !targetRecord.id?.startsWith('emp_')))
+      : !staffId.startsWith('emp_');
     let updatedViaFunction = false;
 
-    if (functions) {
+    if (functions && hasLinkedAccount) {
       try {
         const callUpdateRole = httpsCallable(functions, 'updateStaffRole');
         await callUpdateRole({
@@ -2332,7 +2399,310 @@ const App = () => {
     }
 
     showQRToast(`Staff role updated to ${normalizedRole}.`, 'success');
-  }, [user, logAction, showQRToast]);
+  }, [user, staffList, hasPermission, logAction, showQRToast]);
+
+  const handleSaveStaffProfile = useCallback(async (values: StaffProfileFormValues) => {
+    if (!user?.organizationId) {
+      throw new Error('Organization context is missing. Please sign in again.');
+    }
+    if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      throw new Error('Only Owner or System Administrator can manage staff profiles.');
+    }
+
+    const orgId = user.organizationId;
+    const performedBy = user.uid || 'SYSTEM';
+    const fullName = getStaffDisplayName({
+      firstName: values.firstName,
+      middleName: values.middleName,
+      lastName: values.lastName,
+    });
+
+    const existingTarget = values.isEdit
+      ? staffList.find(s => s.id === values.id || s.uid === values.id)
+      : undefined;
+
+    let targetDocId = values.id || '';
+    let linkedUid: string | null = values.linkedUserId || null;
+    let hasLoginAccount = values.hasLoginAccount;
+    let supersededProfileDocId: string | null = null;
+
+    // Create optional Firebase Auth login account ONLY when explicitly toggled
+    if (values.createLoginAccount && !hasLoginAccount) {
+      if (!functions) {
+        throw new Error('Firebase Functions not initialized. Uncheck "Create application login account" to save an HR profile only.');
+      }
+      const normalizedRole = String(values.role || 'viewer').toLowerCase();
+      if (normalizedRole === 'system_admin' && user.role !== 'system_admin') {
+        throw new Error('Only a System Administrator can assign system_admin.');
+      }
+
+      try {
+        const createStaffUser = httpsCallable(functions, 'createStaffUser');
+        const result = await createStaffUser({
+          name: fullName,
+          email: values.email.trim(),
+          role: normalizedRole,
+          password: values.password,
+          organizationId: orgId,
+        });
+        const data = result.data as any;
+        if (!data?.success || !data?.uid) {
+          throw new Error(data?.message || 'Unable to provision staff login account.');
+        }
+        linkedUid = data.uid;
+        hasLoginAccount = true;
+        if (values.isEdit && targetDocId && targetDocId !== data.uid) {
+          supersededProfileDocId = targetDocId;
+        }
+        targetDocId = data.uid;
+      } catch (callError: any) {
+        const code = String(callError?.code || '');
+        const msg = String(callError?.message || '');
+        const isUnavailable =
+          code === 'functions/not-found' ||
+          code === 'functions/unimplemented' ||
+          code === 'functions/unavailable' ||
+          (code === 'functions/internal' && (!msg || msg === 'internal') && callError?.details === undefined);
+        if (isUnavailable) {
+          throw new Error('Staff provisioning Cloud Function (createStaffUser) is not deployed or unreachable. Save as a profile-only employee or deploy Functions first.');
+        }
+        throw new Error(callError?.message || String(callError));
+      }
+    }
+
+    if (!targetDocId) {
+      targetDocId = generateStaffDocumentId();
+    }
+
+    // Handle photo upload / change / removal
+    let avatarUrl = values.existingPhotoUrl || '';
+    let photoStoragePath = values.existingPhotoStoragePath || '';
+    const previousStoragePath = values.existingPhotoStoragePath || '';
+
+    if (values.photoFile) {
+      const uploaded = await uploadStaffPhoto(orgId, targetDocId, values.photoFile);
+      avatarUrl = uploaded.url;
+      photoStoragePath = uploaded.storagePath;
+      if (previousStoragePath && previousStoragePath !== uploaded.storagePath) {
+        await deleteStaffPhoto(previousStoragePath);
+      }
+    } else if (values.removePhoto) {
+      if (previousStoragePath) {
+        await deleteStaffPhoto(previousStoragePath);
+      }
+      avatarUrl = '';
+      photoStoragePath = '';
+    }
+
+    const mappedUserStatus = mapEmploymentStatusToUserStatus(
+      values.employmentStatus,
+      existingTarget?.status
+    );
+    const safeRole = hasLoginAccount
+      ? (String(values.role || existingTarget?.role || 'viewer').toLowerCase())
+      : (existingTarget?.role && !existingTarget.hasLoginAccount ? existingTarget.role : 'viewer');
+
+    if (safeRole === 'system_admin' && user.role !== 'system_admin') {
+      throw new Error('Only a System Administrator can assign system_admin.');
+    }
+
+    const permanentAddress = values.permanentSameAsCurrent
+      ? {
+          country: values.currentAddress.country || '',
+          region: values.currentAddress.region || '',
+          city: values.currentAddress.city || '',
+          specificAddress: values.currentAddress.specificAddress || '',
+        }
+      : values.permanentAddress;
+
+    const profilePayload: Record<string, any> = {
+      firstName: values.firstName.trim(),
+      middleName: values.middleName.trim(),
+      lastName: values.lastName.trim(),
+      displayName: fullName,
+      email: values.email.trim(),
+      staffCode: values.staffCode.trim(),
+      role: safeRole,
+      status: mappedUserStatus,
+      gender: values.gender,
+      dateOfBirth: values.dateOfBirth,
+      nationality: values.nationality.trim(),
+      maritalStatus: values.maritalStatus,
+      avatarUrl,
+      photoStoragePath,
+      phone: values.phone.trim(),
+      alternativePhone: values.alternativePhone.trim(),
+      currentAddress: values.currentAddress,
+      permanentAddress,
+      permanentSameAsCurrent: values.permanentSameAsCurrent,
+      emergencyContact: values.emergencyContact,
+      employeeId: values.employeeId.trim(),
+      position: values.position.trim(),
+      department: values.department.trim(),
+      dutyStation: values.dutyStation.trim(),
+      workAssignment: values.workAssignment.trim(),
+      employmentType: values.employmentType,
+      employmentStatus: values.employmentStatus,
+      dateOfJoining: values.dateOfJoining,
+      employmentEndDate: values.employmentEndDate,
+      supervisorId: values.supervisorId,
+      supervisorName: values.supervisorName,
+      workSchedule: values.workSchedule,
+      nationalIdOrPassport: values.nationalIdOrPassport.trim(),
+      educationQualification: values.educationQualification.trim(),
+      skills: values.skills.trim(),
+      certifications: values.certifications.trim(),
+      previousExperience: values.previousExperience.trim(),
+      notes: values.notes.trim(),
+      hasLoginAccount,
+      linkedUserId: linkedUid,
+      ...(hasLoginAccount && linkedUid ? { uid: linkedUid } : {}),
+    };
+
+    if (values.isEdit && existingTarget) {
+      await firestore.staff.update(orgId, targetDocId, profilePayload as any, performedBy);
+      if (supersededProfileDocId) {
+        try {
+          await firestore.staff.softDelete(orgId, supersededProfileDocId, performedBy);
+        } catch (cleanupErr) {
+          console.warn('[Staff] Superseded HR record cleanup skipped:', cleanupErr);
+        }
+      } else if (hasLoginAccount && linkedUid && safeRole !== existingTarget.role) {
+        await handleUpdateStaffRole(targetDocId, safeRole as Role);
+      }
+      logAction(
+        'STAFF_PROFILE_UPDATED',
+        'User',
+        targetDocId,
+        ActionOutcome.SUCCESS,
+        supersededProfileDocId
+          ? `Linked login account and migrated profile for ${fullName} (${values.staffCode}).`
+          : `Updated profile for ${fullName} (${values.staffCode}).`
+      );
+      showQRToast(
+        supersededProfileDocId
+          ? `Login account created and linked to ${fullName}.`
+          : `Updated staff profile for ${fullName}.`,
+        'success'
+      );
+    } else if (hasLoginAccount && linkedUid && targetDocId === linkedUid) {
+      // Cloud function already created the base staff document; enrich it with full HR profile fields
+      await firestore.staff.update(orgId, targetDocId, profilePayload as any, performedBy);
+      logAction(
+        'STAFF_REGISTERED',
+        'User',
+        targetDocId,
+        ActionOutcome.SUCCESS,
+        `Registered ${fullName} (${values.staffCode}) with login account (${safeRole}).`
+      );
+      showQRToast(`Registered ${fullName} with login account.`, 'success');
+    } else {
+      await firestore.staff.set(
+        orgId,
+        targetDocId,
+        {
+          ...profilePayload,
+          archived: false,
+          archivedAt: null,
+        } as any,
+        performedBy
+      );
+      logAction(
+        'STAFF_REGISTERED',
+        'User',
+        targetDocId,
+        ActionOutcome.SUCCESS,
+        `Registered employee profile for ${fullName} (${values.staffCode}).`
+      );
+      showQRToast(`Registered employee profile for ${fullName}.`, 'success');
+    }
+  }, [user, staffList, hasPermission, handleUpdateStaffRole, logAction, showQRToast]);
+
+  const handleArchiveStaffProfile = useCallback(async (staff: UserProfile, archived: boolean) => {
+    if (!user?.organizationId) {
+      throw new Error('Organization context is missing.');
+    }
+    if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
+      throw new Error('Only Owner or System Administrator can archive or restore staff profiles.');
+    }
+    const targetId = staff.id || staff.uid || '';
+    if (!targetId) {
+      throw new Error('Staff record ID is missing.');
+    }
+    if (staff.uid === user.uid || staff.id === user.uid) {
+      throw new Error('You cannot archive your own active profile.');
+    }
+
+    const performedBy = user.uid || 'SYSTEM';
+    const nextUserStatus = archived ? UserStatus.REJECTED : UserStatus.ACTIVE;
+    const nextEmploymentStatus = archived
+      ? (staff.employmentStatus === 'Resigned' ? 'Resigned' : 'Terminated')
+      : 'Active';
+
+    await firestore.staff.update(
+      user.organizationId,
+      targetId,
+      {
+        archived,
+        archivedAt: archived ? Date.now() : null,
+        archivedBy: archived ? performedBy : '',
+        status: nextUserStatus as any,
+        employmentStatus: nextEmploymentStatus,
+      } as any,
+      performedBy
+    );
+
+    logAction(
+      archived ? 'STAFF_ARCHIVED' : 'STAFF_RESTORED',
+      'User',
+      targetId,
+      ActionOutcome.SUCCESS,
+      `${archived ? 'Archived' : 'Restored'} staff profile ${getStaffDisplayName(staff)}.`
+    );
+    showQRToast(
+      archived
+        ? `Archived ${getStaffDisplayName(staff)}.`
+        : `Restored ${getStaffDisplayName(staff)}.`,
+      'success'
+    );
+  }, [user, hasPermission, logAction, showQRToast]);
+
+  const handleSavePersonnelSettings = useCallback(async (next: {
+    customDepartments: string[];
+    customPositions: string[];
+    branches: string[];
+  }) => {
+    if (!user?.organizationId || !firestoreDb) {
+      throw new Error('Organization context or database is unavailable.');
+    }
+    if (user.role !== 'owner' && user.role !== 'system_admin') {
+      throw new Error('Only Owner or System Administrator can manage departments, positions, and branches.');
+    }
+    const mergedSettings = {
+      ...(orgProfile?.settings || {}),
+      customDepartments: next.customDepartments,
+      customPositions: next.customPositions,
+      branches: next.branches,
+    };
+    await firestoreUpdateDoc(firestoreDoc(firestoreDb, 'organizations', user.organizationId), {
+      settings: mergedSettings,
+      updatedAt: Date.now(),
+      updatedBy: user.uid || 'SYSTEM',
+    });
+    setOrgProfile((prev) =>
+      prev
+        ? { ...prev, settings: mergedSettings, updatedAt: Date.now() }
+        : prev
+    );
+    logAction(
+      'PERSONNEL_SETTINGS_UPDATED',
+      'User',
+      user.organizationId,
+      ActionOutcome.SUCCESS,
+      `Updated custom departments (${next.customDepartments.length}), positions (${next.customPositions.length}), and branches (${next.branches.length}).`
+    );
+    showQRToast('Personnel configuration saved.', 'success');
+  }, [user, orgProfile?.settings, logAction, showQRToast]);
 
   const handleCheckInShift = useCallback(async (params: {
     stationName: string;
@@ -3062,6 +3432,9 @@ const App = () => {
                     onToggleGuestVisibility={handleToggleGuestVisibility}
                     onUpdateStaffStatus={handleUpdateStaffStatus}
                     onUpdateStaffRole={handleUpdateStaffRole}
+                    onSaveStaffProfile={handleSaveStaffProfile}
+                    onArchiveStaffProfile={handleArchiveStaffProfile}
+                    onSavePersonnelSettings={handleSavePersonnelSettings}
                     shifts={shifts}
                     onForceCloseShift={handleForceCloseShift}
                     onOpenSelfShiftModal={() => setIsShiftModalOpen(true)}

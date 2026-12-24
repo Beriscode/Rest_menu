@@ -100,17 +100,83 @@ export enum TableStatus {
 // CORE MODELS
 // =======================
 
+export interface StaffAddress {
+  country?: string;
+  region?: string;
+  city?: string;
+  subCityWoreda?: string;
+  kebele?: string;
+  specificAddress?: string;
+}
+
+export interface StaffPermanentAddress {
+  country?: string;
+  region?: string;
+  city?: string;
+  specificAddress?: string;
+}
+
+export interface StaffEmergencyContact {
+  name?: string;
+  relationship?: string;
+  phone?: string;
+}
+
+export type EmploymentType = 'Permanent' | 'Contract' | 'Temporary' | 'Part-time' | 'Casual';
+export type EmploymentStatus = 'Active' | 'On Leave' | 'Suspended' | 'Terminated' | 'Resigned';
+
 export interface UserProfile {
+  id?: string;
   uid?: string;
   displayName?: string;
   organizationId?: string | null;
+  branchId?: string;
   name: string;
-  phone: string;            
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  phone: string;
+  alternativePhone?: string;
   email?: string;
   photoFileName?: string;
+  photoStoragePath?: string;
   role: Role;
   status: UserStatus;
   staffCode?: string;
+  employeeId?: string;
+  gender?: 'Male' | 'Female' | 'Other' | 'Prefer not to say' | '';
+  dateOfBirth?: string;
+  nationality?: string;
+  maritalStatus?: string;
+  currentAddress?: StaffAddress;
+  permanentAddress?: StaffPermanentAddress;
+  permanentSameAsCurrent?: boolean;
+  emergencyContact?: StaffEmergencyContact;
+  position?: string;
+  department?: string;
+  dutyStation?: string;
+  workAssignment?: string;
+  employmentType?: EmploymentType;
+  employmentStatus?: EmploymentStatus;
+  dateOfJoining?: string;
+  employmentEndDate?: string;
+  supervisorId?: string;
+  supervisorName?: string;
+  workSchedule?: string;
+  nationalIdOrPassport?: string;
+  educationQualification?: string;
+  skills?: string;
+  certifications?: string;
+  previousExperience?: string;
+  notes?: string;
+  hasLoginAccount?: boolean;
+  linkedUserId?: string | null;
+  archived?: boolean;
+  archivedAt?: number | null;
+  archivedBy?: string;
+  createdBy?: string;
+  createdAt?: number;
+  updatedAt?: number;
   sessionId?: string;
   guestAvatar?: string;
   guestColor?: string;
@@ -126,6 +192,15 @@ export interface SystemConfig {
 export type OrganizationPlan = 'BASIC' | 'PRO' | 'ENTERPRISE';
 export type OrganizationStatus = 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
 
+export interface OrganizationSettings {
+  currency?: string;
+  timezone?: string;
+  taxRate?: number;
+  customDepartments?: string[];
+  customPositions?: string[];
+  branches?: string[];
+}
+
 export interface OrganizationProfile {
   id: string;
   name: string;
@@ -135,6 +210,7 @@ export interface OrganizationProfile {
   billingProviderId?: string | null;
   trialEndsAt?: number | null;
   updatedAt?: number | null;
+  settings?: OrganizationSettings;
 }
 
 export interface SubscriptionRecord {
