@@ -1,7 +1,8 @@
 
 import React, { useState } from 'react';
 import { Role } from '../types';
-import { APP_NAME, RESTAURANT_NAME } from '../constants';
+import { APP_NAME, RESTAURANT_NAME, APP_SUBTITLE, APP_TAGLINE } from '../constants';
+import { RestMenuLogo } from '../components/RestMenuLogo';
 import { Button } from '../components/Button';
 
 interface UserProfile {
@@ -89,18 +90,19 @@ const AuthView: React.FC<AuthViewProps> = ({ onLogin }) => {
     ];
 
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 relative overflow-hidden">
+      <div className="min-h-screen bg-[#0a120e] flex items-center justify-center p-6 relative overflow-hidden">
         {/* Abstract Background Shapes */}
-        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-brand-600/20 rounded-full blur-[120px] animate-pulse"></div>
-        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-indigo-600/20 rounded-full blur-[120px] animate-pulse delay-700"></div>
+        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-[#84cc16]/15 rounded-full blur-[120px] animate-pulse"></div>
+        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-brand-600/20 rounded-full blur-[120px] animate-pulse delay-700"></div>
 
         <div className="w-full max-w-xl relative z-10 page-transition">
-          <div className="text-center mb-12">
-            <div className="inline-flex items-center justify-center w-24 h-24 rounded-[2.5rem] bg-gradient-to-br from-brand-500 to-indigo-700 text-white text-4xl mb-8 shadow-glow ring-8 ring-white/5">
-                <i className="fas fa-bolt-lightning"></i>
+          <div className="text-center mb-10">
+            <div className="flex justify-center mb-6">
+              <RestMenuLogo size={84} className="rounded-3xl shadow-2xl ring-1 ring-white/10" />
             </div>
-            <h1 className="text-5xl font-black text-white tracking-tighter mb-3">{RESTAURANT_NAME}</h1>
-            <p className="text-slate-400 font-medium text-lg tracking-wide uppercase text-[10px]">Premium Operating System • {APP_NAME}</p>
+            <h1 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight mb-2">{RESTAURANT_NAME}</h1>
+            <p className="text-[#84cc16] font-semibold tracking-[0.18em] uppercase text-xs">{APP_SUBTITLE}</p>
+            <p className="text-slate-300 font-medium text-sm mt-2">{APP_TAGLINE}</p>
           </div>
 
           <div className="bg-white/5 backdrop-blur-3xl p-10 rounded-[3rem] border border-white/10 shadow-2xl">

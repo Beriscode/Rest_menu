@@ -1,7 +1,10 @@
 import { MenuCategory, MenuItem, Order, OrderStatus, Role, Ingredient, PaymentStatus, Table, TableStatus, MenuItemStatus } from './types';
 
-export const APP_NAME = "IRSW";
-export const RESTAURANT_NAME = "IRSW";
+export const APP_NAME = "Rest_Menu";
+export const RESTAURANT_NAME = "Rest_Menu";
+export const APP_SUBTITLE = "Intelligent Restaurant Management System";
+export const APP_FULL_NAME = "Rest_Menu – Intelligent Restaurant Management System";
+export const APP_TAGLINE = "Intelligent Operations. Exceptional Experiences.";
 
 export const INITIAL_CATEGORIES: MenuCategory[] = [
   { id: 'cat_1', name: 'Starters', icon: 'fa-utensils' },

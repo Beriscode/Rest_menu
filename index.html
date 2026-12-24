@@ -8,12 +8,12 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="theme-color" content="#0f6a2e">
     <link rel="manifest" href="./manifest.json">
-    <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/3448/3448609.png">
-    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3448/3448609.png">
-    <title>Intelligent Restaurant system</title>
-    <meta name="description" content="A comprehensive restaurant management system featuring POS, KDS, Admin Dashboard, and AI-driven workflows for menu digitization and voice ordering." />
-    <meta property="og:title" content="Intelligent Restaurant system" />
-    <meta property="og:description" content="A comprehensive restaurant management system featuring POS, KDS, Admin Dashboard, and AI-driven workflows for menu digitization and voice ordering." />
+    <link rel="icon" type="image/svg+xml" href="./rest-menu-logo.svg">
+    <link rel="apple-touch-icon" href="./rest-menu-logo.svg">
+    <title>Rest_Menu – Intelligent Restaurant Management System</title>
+    <meta name="description" content="Rest_Menu – Intelligent Restaurant Management System. Intelligent Operations. Exceptional Experiences." />
+    <meta property="og:title" content="Rest_Menu – Intelligent Restaurant Management System" />
+    <meta property="og:description" content="Rest_Menu – Intelligent Restaurant Management System. Intelligent Operations. Exceptional Experiences." />
     <!-- Theme Application Script - Must be before CSS/Tailwind -->
     <script>
       (function() {
@@ -160,7 +160,14 @@
     </style>
   </head>
   <body class="mesh-bg text-[#0e1a13] dark:text-[#f0f5f1] font-sans selection:bg-brand-600/20 selection:text-brand-900 dark:selection:text-brand-100">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a120e;color:#ffffff;font-family:'Plus Jakarta Sans',system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box;">
+        <img src="./rest-menu-logo.svg" alt="Rest_Menu logo" width="84" height="84" style="border-radius:22px;margin-bottom:20px;box-shadow:0 20px 50px rgba(0,0,0,0.45);" />
+        <div style="font-size:40px;font-weight:800;letter-spacing:-0.03em;line-height:1;color:#ffffff;">Rest_Menu</div>
+        <div style="margin-top:12px;font-size:12px;font-weight:600;letter-spacing:0.18em;text-transform:uppercase;color:#84cc16;">Intelligent Restaurant Management System</div>
+        <div style="margin-top:10px;font-size:14px;font-weight:500;color:#cbd5e1;">Intelligent Operations. Exceptional Experiences.</div>
+      </div>
+    </div>
   <script type="module" src="/index.tsx"></script>
 </body>
 </html>

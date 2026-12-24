@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from './Button';
-import { RESTAURANT_NAME } from '../constants';
+import { RESTAURANT_NAME, APP_SUBTITLE, APP_TAGLINE } from '../constants';
+import { RestMenuLogo } from './RestMenuLogo';
 import { signInWithGoogle, signInWithEmail, resetPassword, signInAsGuest, sanitizeOrganizationId } from '../services/authService';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -114,15 +115,13 @@ export const LoginScreen: React.FC = () => {
       <div className="w-full max-w-sm bg-surface rounded-xl border border-border shadow-xl overflow-hidden z-10 p-4 sm:p-5 space-y-4">
         {/* Compact Brand Header */}
         <div className="flex items-center gap-3 pb-3 border-b border-border">
-          <div className="w-9 h-9 bg-brand-600 dark:bg-[#84cc16] text-white dark:text-[#0a140d] rounded-lg flex items-center justify-center text-sm shrink-0">
-            <i className="fas fa-bolt-lightning"></i>
-          </div>
+          <RestMenuLogo size={42} className="rounded-xl shadow-sm" />
           <div className="min-w-0">
-            <h1 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight leading-tight truncate">
+            <h1 className="text-lg font-extrabold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight leading-tight truncate">
               {RESTAURANT_NAME}
             </h1>
-            <p className="text-xs font-medium text-brand-700 dark:text-[#bef264] leading-tight truncate">
-              Sign in to continue
+            <p className="text-[11px] font-semibold text-brand-700 dark:text-[#84cc16] leading-tight truncate">
+              {APP_SUBTITLE}
             </p>
           </div>
         </div>
@@ -398,10 +397,10 @@ export const LoginScreen: React.FC = () => {
       </div>
 
       {/* Subtle Footer Identifier */}
-      <div className="mt-4 flex items-center justify-center gap-3 text-[11px] text-muted-foreground select-none">
-        <span className="font-semibold text-[#0e1a13] dark:text-[#f0f5f1]">IRSW</span>
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground select-none text-center">
+        <span className="font-bold text-[#0e1a13] dark:text-[#f0f5f1]">{RESTAURANT_NAME}</span>
         <span>·</span>
-        <span>Operating Core v5.3</span>
+        <span>{APP_TAGLINE}</span>
       </div>
     </div>
   );

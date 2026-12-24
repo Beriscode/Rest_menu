@@ -665,7 +665,7 @@ export const D3HourlySalesChart: React.FC<D3HourlySalesChartProps> = ({ orders }
           </div>
 
           <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-[8px] font-black uppercase tracking-widest text-indigo-500">
-            <span>Core Logic: IRSW Optimizer v2</span>
+            <span>Core Logic: Rest_Menu Optimizer v2</span>
             <span className="cursor-pointer hover:underline text-slate-400 dark:text-slate-500">
               Audit Shift Rules <i className="fas fa-angle-right ml-0.5"></i>
             </span>

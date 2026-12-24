@@ -73,6 +73,7 @@ import {
 } from './components/Modals';
 import { QRScannerModal } from './components/QRScannerModal';
 import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawerModal';
+import { SplashScreen } from './components/RestMenuLogo';
 import { StaffProfileFormValues } from './components/PersonnelFormModal';
 import { uploadStaffPhoto, deleteStaffPhoto } from './services/fileService';
 import {
@@ -293,7 +294,7 @@ const App = () => {
   const [subscriptionRecords, setSubscriptionRecords] = useState<SubscriptionRecord[]>([]);
   const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
   const [networkLatency, setNetworkLatency] = useState(24);
-  const [bootstrapOrgName, setBootstrapOrgName] = useState('IRSW Main Branch');
+  const [bootstrapOrgName, setBootstrapOrgName] = useState('Rest_Menu Main Branch');
   const [isBootstrappingAdmin, setIsBootstrappingAdmin] = useState(false);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const auditWriteBlockedRef = useRef(false);
@@ -3035,14 +3036,7 @@ const App = () => {
            </div>
          );
       }
-      return (
-        <div className="flex min-h-[100dvh] items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4">
-          <div className="text-center">
-            <i className="fas fa-spinner fa-spin text-4xl text-brand-500 mb-4"></i>
-            <h2 className="text-xl font-bold">Initializing System...</h2>
-          </div>
-        </div>
-      );
+      return <SplashScreen message="Initializing workspace..." fullScreen />;
     }
 
     if (!systemConfig.initialized) {
@@ -3186,9 +3180,7 @@ const App = () => {
 
       <main className={user ? 'flex-1 min-w-0 min-h-0 overflow-y-auto p-2.5 sm:p-3 md:p-4' : 'flex-1 min-w-0 min-h-0 overflow-y-auto'}>
          {isAuthLoading ? (
-            <div className="flex bg-slate-950 min-h-full items-center justify-center">
-              <i className="fas fa-circle-notch fa-spin text-3xl text-brand-500"></i>
-            </div>
+            <SplashScreen message="Verifying access..." fullScreen={false} />
          ) : authError ? (
            <div className="flex min-h-full items-center justify-center text-center p-4 sm:p-8 overflow-y-auto">
              <div className="bg-rose-50 dark:bg-rose-950/80 p-5 sm:p-8 rounded-2xl border border-rose-200 dark:border-rose-900 max-w-lg w-full shadow-2xl">
@@ -3225,7 +3217,7 @@ const App = () => {
                        type="text"
                        value={bootstrapOrgName}
                        onChange={(e) => setBootstrapOrgName(e.target.value)}
-                       placeholder="e.g. IRSW Main Branch"
+                       placeholder="e.g. Rest_Menu Main Branch"
                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white outline-none focus:border-brand-500"
                      />
                    </div>
@@ -3272,12 +3264,7 @@ const App = () => {
          ) : !user ? (
            <LoginScreen />
          ) : (categoriesLoading || menuLoading || ordersLoading) ? (
-            <div className="flex bg-slate-950 min-h-full items-center justify-center p-4">
-              <div className="text-center">
-                <i className="fas fa-circle-notch fa-spin text-3xl text-brand-500 mb-4"></i>
-                <p className="text-slate-400 font-medium">Syncing data...</p>
-              </div>
-            </div>
+            <SplashScreen message="Syncing restaurant data..." fullScreen={false} />
          ) : (categoriesError || menuError || ordersError) ? (
             <div className="flex bg-slate-950 min-h-full items-center justify-center text-center p-4 sm:p-8">
               <div className="bg-rose-950 p-6 sm:p-8 rounded-2xl border border-rose-900 max-w-lg w-full shadow-2xl">

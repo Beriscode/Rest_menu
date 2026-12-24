@@ -1,6 +1,7 @@
 import React from 'react';
 import { Role, Permission, RoleDefinition, ShiftRecord, ShiftStatus } from '../types';
 import { RESTAURANT_NAME } from '../constants';
+import { RestMenuLogo } from './RestMenuLogo';
 import { useRole } from '../hooks/useRole';
 
 interface UserProfile {
@@ -164,10 +165,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <div className={`h-12 px-3 border-b border-white/10 flex items-center shrink-0 ${showExpanded ? 'justify-between gap-2' : 'justify-center'}`}>
           {showExpanded ? (
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-md bg-[#84cc16] text-[#0a140d] flex items-center justify-center shrink-0">
-                <i className="fas fa-bolt-lightning text-xs"></i>
-              </div>
-              <h1 className="font-semibold text-sm tracking-tight text-white truncate">
+              <RestMenuLogo size={28} className="rounded-lg" />
+              <h1 className="font-bold text-sm tracking-tight text-white truncate">
                 {RESTAURANT_NAME}
               </h1>
             </div>

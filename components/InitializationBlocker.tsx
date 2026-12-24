@@ -2,44 +2,50 @@
 import React from 'react';
 import { Button } from './Button';
 import { logoutUser } from '../utils/auth';
+import { APP_NAME, APP_SUBTITLE, APP_TAGLINE } from '../constants';
+import { RestMenuLogo } from './RestMenuLogo';
 
 interface InitializationBlockerProps {
   isSuperAdmin: boolean;
 }
 
 /**
- * IRSW Security Node: Initialization Interceptor
+ * Security Node: Initialization Interceptor
  * Prevents access to operational modules if the core system is not validated.
  */
 export const InitializationBlocker: React.FC<InitializationBlockerProps> = ({ isSuperAdmin }) => {
-  // If the user is a system admin, they might be seeing this because initialization failed 
-  // or is in progress. We allow them to logout to try a different session.
-  
   return (
-    <div className="fixed inset-0 z-[3000] bg-slate-950 flex items-center justify-center p-6 overflow-hidden">
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-brand-600/10 via-transparent to-transparent animate-pulse pointer-events-none"></div>
-      
-      <div className="max-w-lg w-full text-center bg-white/5 backdrop-blur-3xl p-12 rounded-[3.5rem] border border-white/10 shadow-2xl animate-in zoom-in-95 relative z-10">
-        <div className="w-24 h-24 bg-brand-600 text-white rounded-[2.5rem] flex items-center justify-center text-4xl mx-auto mb-10 shadow-glow ring-[12px] ring-white/5 animate-float">
-          <i className="fas fa-microchip"></i>
+    <div className="fixed inset-0 z-[3000] bg-[#0a120e] flex items-center justify-center p-6 overflow-hidden">
+      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(132,204,22,0.12)_0%,rgba(15,106,46,0.06)_36%,transparent_70%)] pointer-events-none"></div>
+
+      <div className="max-w-lg w-full text-center bg-[#0f1b15]/95 backdrop-blur-xl p-10 sm:p-12 rounded-[2.5rem] border border-[#263830] shadow-2xl relative z-10">
+        <div className="flex justify-center mb-6">
+          <RestMenuLogo size={76} className="rounded-3xl shadow-2xl ring-1 ring-white/10" />
         </div>
-        
-        <h1 className="text-3xl font-black text-white uppercase tracking-tighter mb-4 leading-none">System Validation Required</h1>
-        
-        <p className="text-slate-400 font-medium mb-12 leading-relaxed text-sm">
-          The Intelligent Operating System core has not been initialized. 
-          Please contact the System Administrator to authorize the primary node configuration.
+
+        <p className="text-xl font-extrabold tracking-tight text-white leading-none">{APP_NAME}</p>
+        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#84cc16] mt-2">{APP_SUBTITLE}</p>
+
+        <h1 className="text-2xl font-black text-white uppercase tracking-tight mt-6 mb-3 leading-tight">
+          System Validation Required
+        </h1>
+
+        <p className="text-slate-300 font-medium mb-8 leading-relaxed text-sm">
+          The {APP_NAME} workspace has not been initialized yet.
+          Please contact the System Administrator to complete setup.
         </p>
 
-        <div className="bg-slate-900/80 p-6 rounded-3xl mb-12 border border-brand-500/20 shadow-inner">
-           <p className="text-[10px] font-black text-brand-400 uppercase tracking-[0.3em] mb-2 leading-none">Status Code</p>
-           <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-relaxed">
-             CORE_INIT_PENDING: Handshake refused by authority server.
-           </p>
+        <div className="bg-[#0a120e] p-5 rounded-2xl mb-8 border border-[#263830]">
+          <p className="text-[10px] font-black text-[#84cc16] uppercase tracking-[0.25em] mb-1.5 leading-none">
+            {APP_TAGLINE}
+          </p>
+          <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-widest leading-relaxed">
+            CORE_INIT_PENDING
+          </p>
         </div>
 
-        <Button onClick={() => logoutUser()} variant="danger" className="w-full h-18 rounded-[2rem] font-black uppercase text-xs tracking-widest shadow-glow">
-          Terminate Uplink
+        <Button onClick={() => logoutUser()} variant="danger" className="w-full h-12 rounded-xl font-bold uppercase text-xs tracking-widest">
+          Sign Out
         </Button>
       </div>
     </div>

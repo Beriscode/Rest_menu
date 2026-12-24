@@ -104,7 +104,7 @@ export class ErrorBoundary extends Component<Props, State> {
   private handleCopyDiagnostics = () => {
     const { error, errorInfo } = this.state;
     const diagnostics = [
-      `IRSW System Diagnostics Log`,
+      `Rest_Menu System Diagnostics Log`,
       `Timestamp: ${new Date().toISOString()}`,
       `URL: ${window.location.href}`,
       `Error: ${error?.name || 'Error'}: ${error?.message || 'Unknown error'}`,
@@ -247,7 +247,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
             {/* Footer */}
             <div className="px-6 sm:px-8 py-3 bg-slate-950/80 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-              <span>IRSW Red Sea Intelligent Operating System</span>
+              <span>Rest_Menu – Intelligent Restaurant Management System</span>
               <span className="font-mono text-[10px]">v5.3.0-Production</span>
             </div>
 

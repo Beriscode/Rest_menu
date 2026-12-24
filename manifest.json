@@ -1,17 +1,17 @@
 
 {
-  "name": "IRSW - Intelligent Restaurant Workflow",
-  "short_name": "IRSW",
-  "description": "Premium Intelligent Restaurant Workflow and POS System",
+  "name": "Rest_Menu – Intelligent Restaurant Management System",
+  "short_name": "Rest_Menu",
+  "description": "Intelligent Operations. Exceptional Experiences. Modern restaurant POS, KDS, digital menu, and management system.",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#6366f1",
+  "background_color": "#0a120e",
+  "theme_color": "#0f6a2e",
   "icons": [
     {
-      "src": "https://cdn-icons-png.flaticon.com/512/3448/3448609.png",
-      "sizes": "512x512",
-      "type": "image/png",
+      "src": "./rest-menu-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
       "purpose": "any maskable"
     }
   ]

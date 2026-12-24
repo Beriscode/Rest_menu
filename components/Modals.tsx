@@ -771,7 +771,7 @@ export const AssistantModal = ({
 
     useEffect(() => {
         if (isOpen && messages.length === 0) {
-            setMessages([{ sender: 'ai', text: "IRSW Concierge active. How may I assist your operations today?" }]);
+            setMessages([{ sender: 'ai', text: "Rest_Menu Concierge active. How may I assist your operations today?" }]);
         }
     }, [isOpen]);
 
