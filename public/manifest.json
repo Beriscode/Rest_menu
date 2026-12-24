@@ -1,0 +1,18 @@
+
+{
+  "name": "Rest_Menu – Intelligent Restaurant Management System",
+  "short_name": "Rest_Menu",
+  "description": "Intelligent Operations. Exceptional Experiences. Modern restaurant POS, KDS, digital menu, and management system.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0a120e",
+  "theme_color": "#0f6a2e",
+  "icons": [
+    {
+      "src": "./rest-menu-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

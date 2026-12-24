@@ -1,5 +1,5 @@
 
-const CACHE_NAME = 'irsw-v9-stable';
+const CACHE_NAME = 'irsw-v10-rest-menu';
 const DB_NAME = 'IRSW_OFFLINE_DB';
 const STORE_NAME = 'offline_orders';
 
@@ -7,7 +7,8 @@ let isSyncing = false;
 
 const STATIC_ASSETS = [
   './index.html',
-  './manifest.json'
+  './manifest.json',
+  './rest-menu-logo.svg'
 ];
 
 function isDevOrViteRequest(url) {
