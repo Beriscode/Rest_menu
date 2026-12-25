@@ -35,17 +35,17 @@ export const AppFooter: React.FC<AppFooterProps> = ({
   return (
     <footer
       aria-label="Application footer"
-      className={`mt-auto shrink-0 w-full border-t px-3 sm:px-4 py-2.5 text-[11px] leading-tight transition-colors ${surfaceClasses} ${className}`}
+      className={`relative z-10 mt-auto shrink-0 w-full border-t px-3 sm:px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-[11px] leading-tight transition-colors ${surfaceClasses} ${className}`}
     >
       <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-1.5 sm:gap-4 text-center sm:text-left">
         <p className="font-medium whitespace-nowrap">
           &copy; {year} Rest. All rights reserved.
         </p>
 
-        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-2.5 gap-y-1">
+        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-1.5">
           <a
             href={`mailto:${APP_CONTACT_EMAIL}`}
-            className={`inline-flex items-center gap-1.5 font-medium rounded-sm focus:outline-none focus-visible:ring-2 transition-colors ${linkClasses}`}
+            className={`inline-flex items-center gap-1.5 font-medium whitespace-nowrap rounded-sm focus:outline-none focus-visible:ring-2 transition-colors ${linkClasses}`}
           >
             <i className="fas fa-envelope text-[10px]" aria-hidden="true"></i>
             <span>{APP_CONTACT_EMAIL}</span>
@@ -57,7 +57,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({
               <button
                 type="button"
                 onClick={onOpenLocation}
-                className={`inline-flex items-center gap-1.5 font-semibold rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
+                className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
               >
                 <i className="fas fa-location-dot text-[10px]" aria-hidden="true"></i>
                 <span>Find Us</span>
@@ -71,7 +71,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({
               <button
                 type="button"
                 onClick={onOpenHelp}
-                className={`inline-flex items-center gap-1.5 font-semibold rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
+                className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
               >
                 <i className="fas fa-circle-question text-[10px]" aria-hidden="true"></i>
                 <span>Help &amp; Guide</span>

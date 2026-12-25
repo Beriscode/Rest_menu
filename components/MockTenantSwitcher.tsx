@@ -34,7 +34,7 @@ export const MockTenantSwitcher: React.FC = () => {
   const maxUserLabel = Number.isFinite(entitlements.maxUsers) ? entitlements.maxUsers : '∞';
 
   return (
-    <div className="fixed bottom-3 right-3 z-[900] flex flex-col items-end gap-2 font-sans">
+    <div className="fixed bottom-20 right-3 sm:bottom-16 sm:right-4 z-40 flex flex-col items-end gap-2 font-sans">
       {isOpen && (
         <div className="w-[310px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#0e1b14] text-white border border-[#84cc16]/40 shadow-2xl overflow-hidden">
           <header className="px-4 py-3 bg-[#09120d] border-b border-white/10 flex items-center justify-between gap-2">
