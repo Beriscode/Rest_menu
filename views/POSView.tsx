@@ -192,7 +192,7 @@ const POSView: React.FC<any> = ({
   pendingGuestOrders = [], onApproveGuestOrder, onRejectGuestOrder, customerActiveOrders = [], submittedPayments = [], unpaidOrders = [],
   onCashierConfirmPayment, onGuestSubmitPayment, readyOrders = [], onServeOrder, onOpenHistory, onOpenLogout, hasPermission, securityError, clearSecurityError,
   updateCartNote, onAddVoiceItems, onOpenScanner, initialCategoryParam, onConsumeCategoryParam, activeShift, onOpenShiftModal, organizationPlan = 'PRO',
-  activeReservationContext, onClearReservationContext, isSubmittingOrder = false
+  activeReservationContext, onClearReservationContext, isSubmittingOrder = false, onOpenLocation, onOpenGuestReservation
 }) => {
   const isGuestRole = user.role === 'guest';
   const canCommitOrder = db.canWriteOrders(user.role);
@@ -724,6 +724,29 @@ const POSView: React.FC<any> = ({
               >
                 <i className="fas fa-qrcode text-xs"></i>
               </button>
+              {isGuestRole && onOpenGuestReservation && (
+                <button
+                  type="button"
+                  onClick={onOpenGuestReservation}
+                  title="Reserve a Table"
+                  aria-label="Reserve a Table"
+                  className="h-8 px-2.5 bg-slate-50 dark:bg-[#16251d] border border-border rounded-lg inline-flex items-center justify-center gap-1.5 text-brand-700 dark:text-[#bef264] hover:border-brand-600 dark:hover:border-[#84cc16] transition-colors shrink-0 text-xs font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <i className="fas fa-calendar-plus text-xs" aria-hidden="true"></i>
+                  <span className="hidden sm:inline">Reserve</span>
+                </button>
+              )}
+              {isGuestRole && onOpenLocation && (
+                <button
+                  type="button"
+                  onClick={onOpenLocation}
+                  title="Find Us & Directions"
+                  aria-label="Find Us and Directions"
+                  className="h-8 w-8 bg-slate-50 dark:bg-[#16251d] border border-border rounded-lg inline-flex items-center justify-center text-brand-700 dark:text-[#bef264] hover:border-brand-600 dark:hover:border-[#84cc16] transition-colors shrink-0 cursor-pointer"
+                >
+                  <i className="fas fa-location-dot text-xs" aria-hidden="true"></i>
+                </button>
+              )}
               {isGuestRole && onOpenLogout && (
                 <button
                   type="button"

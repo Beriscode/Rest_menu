@@ -81,6 +81,10 @@ import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawe
 import { SplashScreen } from './components/RestMenuLogo';
 import { AppFooter } from './components/AppFooter';
 import { HelpGuideModal } from './components/HelpGuideModal';
+import { LocationMapModal } from './components/LocationMapModal';
+import { GuestReservationModal } from './components/GuestReservationModal';
+import { sanitizeOrganizationId } from './services/authService';
+import type { PublicBusinessLocationDoc } from './types/firestoreSchema';
 import { StaffProfileFormValues } from './components/PersonnelFormModal';
 import { uploadStaffPhoto, deleteStaffPhoto } from './services/fileService';
 import {
@@ -1353,6 +1357,9 @@ const App = () => {
   
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isLocationOpen, setIsLocationOpen] = useState(false);
+  const [isGuestReservationOpen, setIsGuestReservationOpen] = useState(false);
+  const [mockLocations, setMockLocations] = useState<Record<string, PublicBusinessLocationDoc>>({});
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [isTableModalOpen, setIsTableModalOpen] = useState(false);
@@ -1383,6 +1390,7 @@ const App = () => {
     setIsTableModalOpen(false);
     setIsAssistantOpen(false);
     setIsHelpOpen(false);
+    setIsLocationOpen(false);
     setIsHistoryModalOpen(false);
     setIsScannerOpen(false);
     setIsShiftModalOpen(false);
@@ -1397,6 +1405,69 @@ const App = () => {
       setActiveView('LANDING');
     }
   }, [mock.resetCounter, mock.isMockModeActive, mock.mockUser]);
+
+  // Reset all org-scoped state cleanly when a multi-org staff user switches organizations
+  const prevRealOrgIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (mock.isMockModeActive) {
+      prevRealOrgIdRef.current = null;
+      return;
+    }
+    const nextOrgId = authUser && authUser.role !== 'guest' ? (authUser.organizationId || null) : null;
+    const prevOrgId = prevRealOrgIdRef.current;
+    prevRealOrgIdRef.current = nextOrgId;
+
+    if (!prevOrgId || !nextOrgId || prevOrgId === nextOrgId) return;
+
+    setCart([]);
+    setSelectedTableId(null);
+    setActiveReservationContext(null);
+    setReservations([]);
+    setReservationsLoading(false);
+    setReservationsError(null);
+    setMenu([]);
+    setMenuLoading(true);
+    setMenuError(null);
+    setCategories([]);
+    setCategoriesLoading(true);
+    setCategoriesError(null);
+    setTables([]);
+    setTablesLoading(true);
+    setTablesError(null);
+    setIngredients([]);
+    setActiveOrders([]);
+    setHistoricalOrders([]);
+    setStaffList([]);
+    setAuditLogs([]);
+    setTasks([]);
+    setRoleDefinitions(DEFAULT_ROLES);
+    setShifts([]);
+    setOrgProfile(null);
+    setSubscriptionRecords([]);
+    setPendingSelectionItem(null);
+    setLastConfirmedOrder(null);
+    setChapaTargetOrder(null);
+    setSecurityError(null);
+    setDeepLinkCategoryParam(null);
+    setIsTableModalOpen(false);
+    setIsAssistantOpen(false);
+    setIsHelpOpen(false);
+    setIsLocationOpen(false);
+    setIsHistoryModalOpen(false);
+    setIsScannerOpen(false);
+    setIsShiftModalOpen(false);
+    setIsClearCartModalOpen(false);
+    try {
+      localStorage.removeItem(CART_STORAGE_KEY);
+      localStorage.removeItem(PREFS_VIEW_KEY);
+      if (typeof sessionStorage !== 'undefined') {
+        Object.keys(sessionStorage)
+          .filter(k => k.startsWith(GUEST_ORDERS_STORAGE_PREFIX) || k.startsWith(SESSION_SHIFTS_PREFIX))
+          .forEach(k => sessionStorage.removeItem(k));
+      }
+    } catch (e) {}
+    setActiveView(getDefaultViewForRole(authUser?.role));
+  }, [authUser?.organizationId, authUser?.role, mock.isMockModeActive]);
 
   const handleQRScan = useCallback((scannedText: string) => {
     setIsScannerOpen(false);
@@ -3697,6 +3768,54 @@ const App = () => {
 
   const { isSuperAdmin } = useRole(user?.role);
 
+  const resolvedLocationOrgId = useMemo(() => {
+    if (mock.isMockModeActive) return mock.activeTenantId;
+    if (user?.organizationId) return user.organizationId;
+    if (typeof window !== 'undefined') {
+      return sanitizeOrganizationId(new URLSearchParams(window.location.search).get('org'));
+    }
+    return 'org_main';
+  }, [mock.isMockModeActive, mock.activeTenantId, user?.organizationId]);
+
+  const activeMockLocation = mock.isMockModeActive
+    ? (mockLocations[mock.activeTenantId] || mock.activeTenant.location)
+    : null;
+
+  const explicitOrgParam = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = (new URLSearchParams(window.location.search).get('org') || '').trim();
+    return /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? raw : null;
+  }, []);
+
+  const guestReservationModalElement = explicitOrgParam ? (
+    <GuestReservationModal
+      isOpen={isGuestReservationOpen}
+      onClose={() => setIsGuestReservationOpen(false)}
+      organizationId={mock.isMockModeActive ? mock.activeTenantId : explicitOrgParam}
+      organizationName={mock.isMockModeActive ? mock.activeTenant.name : (orgProfile?.name || RESTAURANT_NAME)}
+      userId={user?.uid || null}
+      defaultTableId={selectedTableId || undefined}
+      defaultTableNumber={tables.find((t) => t.id === selectedTableId)?.number || undefined}
+      mockMode={mock.isMockModeActive}
+    />
+  ) : null;
+
+  const locationModalElement = (
+    <LocationMapModal
+      isOpen={isLocationOpen}
+      onClose={() => setIsLocationOpen(false)}
+      organizationId={resolvedLocationOrgId}
+      organizationName={mock.isMockModeActive ? mock.activeTenant.name : (orgProfile?.name || RESTAURANT_NAME)}
+      userRole={user?.role || null}
+      userId={user?.uid || null}
+      mockMode={mock.isMockModeActive}
+      mockLocation={activeMockLocation}
+      onSaveMockLocation={(next) => {
+        setMockLocations((prev) => ({ ...prev, [mock.activeTenantId]: next }));
+      }}
+    />
+  );
+
     if (!systemConfig) {
       if (initTimeout) {
          return (
@@ -3711,8 +3830,9 @@ const App = () => {
                    <button onClick={authLogout} className="h-10 px-4 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Sign Out</button>
                </div>
              </div>
-             <AppFooter onOpenHelp={() => setIsHelpOpen(true)} />
+             <AppFooter onOpenLocation={() => setIsLocationOpen(true)} onOpenHelp={() => setIsHelpOpen(true)} />
              <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
+             {locationModalElement}
            </div>
          );
       }
@@ -3721,8 +3841,9 @@ const App = () => {
           <div className="flex-1 flex flex-col">
             <SplashScreen message="Initializing workspace..." fullScreen={false} />
           </div>
-          <AppFooter variant="dark" onOpenHelp={() => setIsHelpOpen(true)} />
+          <AppFooter variant="dark" onOpenLocation={() => setIsLocationOpen(true)} onOpenHelp={() => setIsHelpOpen(true)} />
           <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
+          {locationModalElement}
         </div>
       );
     }
@@ -3733,8 +3854,9 @@ const App = () => {
           <div className="flex-1 flex flex-col">
             <InitializationBlocker isSuperAdmin={isSuperAdmin} />
           </div>
-          <AppFooter onOpenHelp={() => setIsHelpOpen(true)} />
+          <AppFooter onOpenLocation={() => setIsLocationOpen(true)} onOpenHelp={() => setIsHelpOpen(true)} />
           <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
+          {locationModalElement}
         </div>
       );
     }
@@ -3766,6 +3888,13 @@ const App = () => {
           mockModeActive={mock.isMockModeActive}
           mockTier={mock.activeTier}
           onOpenHelp={() => setIsHelpOpen(true)}
+          onOrgSwitched={(result) => {
+            if (result.ok) {
+              showQRToast(`Switched to ${result.orgName || 'organization'}.`, 'success');
+            } else {
+              showQRToast(result.error || 'Unable to switch organization.', 'error');
+            }
+          }}
         />
       )}
 
@@ -4291,6 +4420,8 @@ const App = () => {
                   hasPermission={hasPermission}
                   securityError={securityError}
                   clearSecurityError={() => setSecurityError(null)}
+                  onOpenLocation={() => setIsLocationOpen(true)}
+                  onOpenGuestReservation={explicitOrgParam ? () => setIsGuestReservationOpen(true) : undefined}
                 />
               )}
               {activeView === 'MAP_OVERLAY' && (
@@ -4324,6 +4455,7 @@ const App = () => {
          )}
         </div>
         <AppFooter
+          onOpenLocation={() => setIsLocationOpen(true)}
           onOpenHelp={() => setIsHelpOpen(true)}
           className={user && (activeView === 'POS' || activeView === 'CUSTOMER') ? 'pb-16 lg:pb-2.5' : ''}
         />
@@ -4398,6 +4530,8 @@ const App = () => {
           onClose={() => setIsHelpOpen(false)}
           userRole={user?.role || null}
         />
+        {locationModalElement}
+        {guestReservationModalElement}
       </Suspense>
 
       {/* Guest Offline/Console Provider Notice */}

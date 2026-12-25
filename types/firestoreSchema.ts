@@ -48,6 +48,23 @@ export interface OrganizationDoc extends Omit<BaseDocument, 'organizationId'> {
   };
 }
 
+export interface PublicBusinessLocationDoc {
+  organizationId: string;
+  locationPublic: boolean;
+  displayName?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  googleMapsUrl?: string;
+  directionsNote?: string;
+  openingHours?: string;
+  contactPhone?: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
 export interface UserDoc {
   id: string;
   email: string;

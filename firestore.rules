@@ -142,6 +142,37 @@ service cloud.firestore {
              ]);
     }
 
+    function isValidPublicLocation(data, orgId) {
+      return data.keys().hasAll(['organizationId', 'locationPublic', 'updatedAt', 'updatedBy']) &&
+             data.keys().hasOnly([
+               'organizationId', 'locationPublic', 'displayName', 'address',
+               'city', 'country', 'latitude', 'longitude', 'googleMapsUrl',
+               'directionsNote', 'openingHours', 'contactPhone', 'updatedAt', 'updatedBy'
+             ]) &&
+             data.organizationId == orgId &&
+             data.locationPublic is bool &&
+             data.updatedAt is number && data.updatedAt > 0 &&
+             data.updatedBy is string && data.updatedBy.size() <= 128 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 250)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
+             (!('country' in data) || (data.country is string && data.country.size() <= 100)) &&
+             (!('directionsNote' in data) || (data.directionsNote is string && data.directionsNote.size() <= 400)) &&
+             (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 200)) &&
+             (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40)) &&
+             (!('googleMapsUrl' in data) || (
+               data.googleMapsUrl is string &&
+               data.googleMapsUrl.size() <= 500 &&
+               data.googleMapsUrl.matches('^https://.*')
+             )) &&
+             (!('latitude' in data) || data.latitude == null || (
+               data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+             )) &&
+             (!('longitude' in data) || data.longitude == null || (
+               data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+             ));
+    }
+
     function isValidGuestOrderCreate(data, orgId) {
       return data.keys().hasAll([
                'organizationId', 'customerId', 'orderType', 'items',
@@ -175,6 +206,33 @@ service cloud.firestore {
              (!('guestColor' in data) || (data.guestColor is string && data.guestColor.size() <= 64)) &&
              (!('orderSource' in data) || data.orderSource == 'guest') &&
              (!('kitchenStatus' in data) || data.kitchenStatus == 'PENDING');
+    }
+
+    function isValidGuestReservationCreate(data, orgId) {
+      return data.keys().hasAll([
+               'organizationId', 'customerId', 'customerName', 'partySize',
+               'reservationTime', 'status', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'organizationId', 'customerId', 'customerName', 'customerPhone',
+               'customerEmail', 'tableId', 'tableNumber', 'partySize',
+               'reservationTime', 'durationMinutes', 'status', 'specialRequests',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.organizationId == orgId &&
+             data.customerId == request.auth.uid &&
+             data.createdBy == request.auth.uid &&
+             data.status == 'PENDING' &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+             data.partySize is int && data.partySize >= 1 && data.partySize <= 50 &&
+             data.reservationTime is number && data.reservationTime > 0 &&
+             data.createdAt is number && data.updatedAt is number &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+             (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 160)) &&
+             (!('tableId' in data) || (data.tableId is string && data.tableId.size() <= 64)) &&
+             (!('tableNumber' in data) || (data.tableNumber is string && data.tableNumber.size() <= 32)) &&
+             (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 360)) &&
+             (!('specialRequests' in data) || (data.specialRequests is string && data.specialRequests.size() <= 500));
     }
 
     function isValidAuditLogCreate(data) {
@@ -342,6 +400,20 @@ service cloud.firestore {
           isValidOrgOwnerUpdate(request.resource.data, resource.data))
       );
 
+      match /publicProfile/{profileId} {
+        allow get: if isValidId(orgId) && profileId == 'location' && (
+          (resource != null && resource.data.locationPublic == true) ||
+          isSuperAdmin() ||
+          isOrgMember(orgId)
+        );
+        allow list: if isValidId(orgId) && (isSuperAdmin() || isOrgMember(orgId));
+        allow create, update: if isAuthenticated() && isValidId(orgId) && profileId == 'location' &&
+          isValidPublicLocation(request.resource.data, orgId) &&
+          (isSuperAdmin() || (isOrgActive(orgId) && isOrgManager(orgId)));
+        allow delete: if isAuthenticated() && isValidId(orgId) && profileId == 'location' &&
+          (isSuperAdmin() || (isOrgActive(orgId) && isOrgOwner(orgId)));
+      }
+
       match /staff/{staffId} {
         allow get: if isAuthenticated() && isValidId(orgId) && isValidId(staffId) && (
           isSuperAdmin() || isOrgStaff(orgId) || request.auth.uid == staffId
@@ -436,7 +508,16 @@ service cloud.firestore {
 
       match /reservations/{reservationId} {
         allow read: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) && (isSuperAdmin() || isOrgStaff(orgId));
-        allow create, update: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) &&
+        allow create: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) &&
+          request.resource.data.organizationId == orgId &&
+          (
+            isSuperAdmin() ||
+            (isOrgActive(orgId) && (
+              isOrgStaff(orgId) ||
+              ((isAnonymousGuest() || isGuest(orgId)) && isValidGuestReservationCreate(request.resource.data, orgId))
+            ))
+          );
+        allow update: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) &&
           request.resource.data.organizationId == orgId &&
           (isSuperAdmin() || (isOrgActive(orgId) && isOrgStaff(orgId)));
         allow delete: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) && (

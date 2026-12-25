@@ -32,6 +32,10 @@ import { StaffActivityLog } from '../components/StaffActivityLog';
 import { PersonnelDirectoryPanel } from '../components/PersonnelDirectoryPanel';
 import { StaffProfileFormValues } from '../components/PersonnelFormModal';
 import { ReservationsPanel, ReservationFormPayload } from '../components/ReservationsPanel';
+import { SuppliersPanel } from '../components/SuppliersPanel';
+import { PurchaseOrdersPanel } from '../components/PurchaseOrdersPanel';
+import { GoodsReceivingPanel } from '../components/GoodsReceivingPanel';
+import { AccountsPayablePanel } from '../components/AccountsPayablePanel';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
@@ -2957,120 +2961,37 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 ) : null}
                             </div>
                         ) : inventorySubTab === 'RECEIVING' ? (
-                            <div className="space-y-10 animate-in fade-in slide-in-from-top-4 duration-300">
-                                <div className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] shadow-premium border border-slate-100 dark:border-slate-800">
-                                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 mb-8">
-                                        <div>
-                                            <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tighter uppercase mb-2 flex items-center gap-4">
-                                                <i className="fas fa-truck-loading text-brand-500"></i>
-                                                Goods Receiving Engine
-                                            </h3>
-                                            <p className="text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                                                Intake and Post Incoming Purchase Orders
-                                            </p>
-                                        </div>
-                                    </div>
-                                    
-                                    <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center border-t border-slate-100 dark:border-slate-800 mt-8">
-                                        <i className="fas fa-boxes-packing text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>
-                                        <p className="text-xl font-black uppercase tracking-[0.5em] text-slate-800 dark:text-slate-300">No Pending Deliveries</p>
-                                        <p className="mt-4 text-[10px] font-bold text-slate-400 capitalize max-w-sm">
-                                            The goods receiving module is active, but there are no approved purchase orders awaiting receipt.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
+                            <GoodsReceivingPanel
+                                organizationId={organizationId}
+                                organizationName={organizationProfile?.name || mockMode?.tenantName || RESTAURANT_NAME}
+                                userId={userId}
+                                currentUserRole={currentUserRole}
+                                ingredients={ingredients}
+                                mockMode={Boolean(mockMode)}
+                            />
                         ) : inventorySubTab === 'SUPPLIERS' ? (
-                            <div className="space-y-10 animate-in fade-in slide-in-from-top-4 duration-300">
-                                <div className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] shadow-premium border border-slate-100 dark:border-slate-800">
-                                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 mb-8">
-                                        <div>
-                                            <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tighter uppercase mb-2 flex items-center gap-4">
-                                                <i className="fas fa-building-user text-brand-500"></i>
-                                                Supplier Management
-                                            </h3>
-                                            <p className="text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                                                Manage Vendors and Track Performance Reliability
-                                            </p>
-                                        </div>
-                                    </div>
-                                    
-                                    <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center border-t border-slate-100 dark:border-slate-800 mt-8">
-                                        <i className="fas fa-handshake-angle text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>
-                                        <p className="text-xl font-black uppercase tracking-[0.5em] text-slate-800 dark:text-slate-300">No Suppliers Registered</p>
-                                        <p className="mt-4 text-[10px] font-bold text-slate-400 capitalize max-w-sm">
-                                            The supplier directory is empty. Add your first vendor to start placing purchase orders.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
+                            <SuppliersPanel
+                                organizationId={organizationId}
+                                userId={userId}
+                                currentUserRole={currentUserRole}
+                                mockMode={Boolean(mockMode)}
+                            />
                         ) : inventorySubTab === 'PURCHASE_ORDERS' ? (
-                            <div className="space-y-10 animate-in fade-in slide-in-from-top-4 duration-300">
-                                <div className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] shadow-premium border border-slate-100 dark:border-slate-800">
-                                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 mb-8">
-                                        <div>
-                                            <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tighter uppercase mb-2 flex items-center gap-4">
-                                                <i className="fas fa-file-invoice text-brand-500"></i>
-                                                Purchase Order Lifecycle
-                                            </h3>
-                                            <p className="text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                                                Draft, Approve, and Track Purchase Orders
-                                            </p>
-                                        </div>
-                                    </div>
-                                    
-                                    <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center border-t border-slate-100 dark:border-slate-800 mt-8">
-                                        <i className="fas fa-clipboard-list text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>
-                                        <p className="text-xl font-black uppercase tracking-[0.5em] text-slate-800 dark:text-slate-300">No Purchase Orders</p>
-                                        <p className="mt-4 text-[10px] font-bold text-slate-400 capitalize max-w-sm">
-                                            There are no active or historical purchase orders to display.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
+                            <PurchaseOrdersPanel
+                                organizationId={organizationId}
+                                userId={userId}
+                                currentUserRole={currentUserRole}
+                                ingredients={ingredients}
+                                mockMode={Boolean(mockMode)}
+                            />
                         ) : inventorySubTab === 'ACCOUNTS_PAYABLE' ? (
-                            <div className="space-y-10 animate-in fade-in slide-in-from-top-4 duration-300">
-                                <div className="bg-white dark:bg-slate-900 p-8 rounded-[3rem] shadow-premium border border-slate-100 dark:border-slate-800">
-                                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 mb-8">
-                                        <div>
-                                            <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tighter uppercase mb-2 flex items-center gap-4">
-                                                <i className="fas fa-file-invoice-dollar text-brand-500"></i>
-                                                Accounts Payable & Settlement
-                                            </h3>
-                                            <p className="text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                                                Three-Way Matching and Invoice Payments
-                                            </p>
-                                        </div>
-                                    </div>
-                                    
-                                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-                                        <div className="p-6 rounded-[2rem] bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 flex flex-col items-center text-center justify-center">
-                                            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-2">Total Outstanding</p>
-                                            <p className="text-3xl font-black text-slate-900 dark:text-white">$0.00</p>
-                                        </div>
-                                        <div className="p-6 rounded-[2rem] bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-900/50 flex flex-col items-center text-center justify-center">
-                                            <p className="text-[10px] font-black uppercase tracking-widest text-rose-500 mb-2">Overdue Liability</p>
-                                            <p className="text-3xl font-black text-rose-600 dark:text-rose-400">$0.00</p>
-                                        </div>
-                                        <div className="p-6 rounded-[2rem] bg-amber-50 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-900/50 flex flex-col items-center text-center justify-center">
-                                            <p className="text-[10px] font-black uppercase tracking-widest text-amber-500 mb-2">Pending Match</p>
-                                            <p className="text-2xl font-black text-amber-600 dark:text-amber-400">0 INVOICES</p>
-                                        </div>
-                                        <div className="p-6 rounded-[2rem] bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-900/50 flex flex-col items-center text-center justify-center">
-                                            <p className="text-[10px] font-black uppercase tracking-widest text-emerald-500 mb-2">Awaiting Payment</p>
-                                            <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">0 INVOICES</p>
-                                        </div>
-                                    </div>
-
-                                    <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center border-t border-slate-100 dark:border-slate-800 mt-8">
-                                        <i className="fas fa-file-signature text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>
-                                        <p className="text-xl font-black uppercase tracking-[0.5em] text-slate-800 dark:text-slate-300">No Pending Invoices</p>
-                                        <p className="mt-4 text-[10px] font-bold text-slate-400 capitalize max-w-sm">
-                                            There are no supplier invoices demanding attention or matching.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
+                            <AccountsPayablePanel
+                                organizationId={organizationId}
+                                organizationName={organizationProfile?.name || mockMode?.tenantName || RESTAURANT_NAME}
+                                userId={userId}
+                                currentUserRole={currentUserRole}
+                                mockMode={Boolean(mockMode)}
+                            />
                         ) : ingredients.length === 0 ? (
                             <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center">
                                 <i className="fas fa-boxes-stacked text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>

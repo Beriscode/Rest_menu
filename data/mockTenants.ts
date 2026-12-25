@@ -18,6 +18,7 @@ import {
   UserProfile,
   UserStatus,
 } from '../types';
+import { PublicBusinessLocationDoc } from '../types/firestoreSchema';
 import { MockSubscriptionTier } from '../lib/mockTenantConfig';
 
 // Re-export note: uses existing app Role/Permission types & constants without modifying them.
@@ -47,6 +48,7 @@ export interface MockTenantSeed {
   orders: Order[];
   auditLogs: AuditLog[];
   tasks: Task[];
+  location: PublicBusinessLocationDoc;
 }
 
 export interface MockAiInsightSummary {
@@ -103,6 +105,7 @@ export function cloneTenantSeed(seed: MockTenantSeed): MockTenantSeed {
     })),
     auditLogs: seed.auditLogs.map((a) => ({ ...a })),
     tasks: seed.tasks.map((t) => ({ ...t })),
+    location: { ...seed.location },
   };
 }
 
@@ -200,6 +203,21 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
     tasks: [
       { id: 'ab_tsk_1', title: 'Roast afternoon Bunna batch', description: 'Prep 3kg fresh beans before 4pm rush.', priority: TaskPriority.HIGH, status: TaskStatus.IN_PROGRESS, createdAt: hours(2), updatedAt: mins(20), createdByCode: 'AB-001' },
     ],
+    location: {
+      organizationId: 'tenant_addis_bistro',
+      locationPublic: true,
+      displayName: 'Addis Bistro — Bole Flagship',
+      address: 'Cameroon St, Bole Sub-City',
+      city: 'Addis Ababa',
+      country: 'Ethiopia',
+      latitude: 8.9972,
+      longitude: 38.7867,
+      directionsNote: 'Ground floor beside Edna Mall plaza entrance.',
+      openingHours: 'Daily 08:00 – 22:30',
+      contactPhone: '+251 11 661 0001',
+      updatedAt: now,
+      updatedBy: 'mock_ab_owner',
+    },
   },
 
   // =========================================================================
@@ -310,6 +328,21 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
     tasks: [
       { id: 'sr_tsk_1', title: 'Restock Maine Lobster Tail', description: 'Critical stock: 4 portions left before dinner peak.', priority: TaskPriority.HIGH, status: TaskStatus.PENDING, createdAt: hours(1), updatedAt: mins(10), createdByCode: 'SR-001' },
     ],
+    location: {
+      organizationId: 'tenant_skyline_rooftop',
+      locationPublic: true,
+      displayName: 'Skyline Rooftop — Downtown Tower',
+      address: 'Tito St, Kazanchis Business District',
+      city: 'Addis Ababa',
+      country: 'Ethiopia',
+      latitude: 9.0176,
+      longitude: 38.7695,
+      directionsNote: 'Take express elevator to 14th floor terrace.',
+      openingHours: 'Tue–Sun 12:00 – 00:00',
+      contactPhone: '+251 11 552 0002',
+      updatedAt: now,
+      updatedBy: 'mock_sr_owner',
+    },
   },
 
   // =========================================================================
@@ -371,6 +404,21 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
     tasks: [
       { id: 'hc_tsk_1', title: 'Bake second croissant tray', description: 'Refill pastry counter before 10am.', priority: TaskPriority.MEDIUM, status: TaskStatus.PENDING, createdAt: mins(50), updatedAt: mins(15), createdByCode: 'HC-001' },
     ],
+    location: {
+      organizationId: 'tenant_harbor_cafe',
+      locationPublic: true,
+      displayName: 'Harbor Espresso — Lakeside Pier',
+      address: 'Lake Awassa Promenade, Pier 2',
+      city: 'Hawassa',
+      country: 'Ethiopia',
+      latitude: 7.0504,
+      longitude: 38.4955,
+      directionsNote: 'Waterfront patio directly opposite the boat dock.',
+      openingHours: 'Daily 07:00 – 20:00',
+      contactPhone: '+251 46 220 0003',
+      updatedAt: now,
+      updatedBy: 'mock_hc_owner',
+    },
   },
 ];
 

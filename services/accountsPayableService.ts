@@ -32,8 +32,8 @@ export class AccountsPayableService {
 
     const invoice = await firestore.supplierInvoices.getById(organizationId, invoiceId);
     if (!invoice || (invoice as any).isDeleted) throw new Error('Invoice not found');
-    if (invoice.status !== 'MATCHED' && invoice.status !== 'DISPUTED') {
-      throw new Error('Only MATCHED or DISPUTED invoices can be approved');
+    if (invoice.status !== 'MATCHED') {
+      throw new Error('Approval blocked: Invoice must pass three-way matching (MATCHED) against a Purchase Order and Goods Receipt before approval.');
     }
 
     await firestore.supplierInvoices.update(organizationId, invoiceId, { status: 'APPROVED' }, userId);

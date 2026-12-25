@@ -14,6 +14,40 @@ import {
 import { UserProfile, Role, UserStatus } from '../types';
 import { logoutUser } from '../utils/auth';
 
+export const ACTIVE_ORG_STORAGE_KEY = 'irsw_active_org_id';
+
+export interface MembershipOption {
+  organizationId: string;
+  role: Role;
+  displayName?: string;
+}
+
+const getStoredActiveOrgId = (): string | null => {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const val = window.sessionStorage.getItem(ACTIVE_ORG_STORAGE_KEY);
+      return val && val.trim() ? val.trim() : null;
+    }
+  } catch {}
+  return null;
+};
+
+const setStoredActiveOrgId = (orgId: string): void => {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, orgId);
+    }
+  } catch {}
+};
+
+export const clearStoredActiveOrgId = (): void => {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(ACTIVE_ORG_STORAGE_KEY);
+    }
+  } catch {}
+};
+
 interface AuthError {
   type: 'auth' | 'profile' | 'organization' | 'role';
   message: string;
@@ -27,6 +61,10 @@ interface AuthContextType {
   loading: boolean;
   authError: AuthError | null;
   guestNotice: string | null;
+  availableMemberships: MembershipOption[];
+  activeOrganizationId: string | null;
+  isSwitchingOrg: boolean;
+  switchOrganization: (targetOrgId: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   updateUser: (data: Partial<UserProfile>) => void;
   retryInit: () => Promise<void>;
@@ -57,12 +95,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<AuthError | null>(null);
   const [guestNotice, setGuestNotice] = useState<string | null>(null);
   const [fireUser, setFireUser] = useState<FirebaseUser | null>(null);
+  const [availableMemberships, setAvailableMemberships] = useState<MembershipOption[]>([]);
+  const [isSwitchingOrg, setIsSwitchingOrg] = useState(false);
   const userRef = useRef<UserProfile | null>(null);
+  const availableMembershipsRef = useRef<MembershipOption[]>([]);
+  const isGlobalSystemAdminRef = useRef(false);
+  const switchingOrgRef = useRef(false);
   const qrAutoSignInAttemptedRef = useRef(false);
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  useEffect(() => {
+    availableMembershipsRef.current = availableMemberships;
+  }, [availableMemberships]);
 
   const enterFallbackGuest = useCallback((persona: GuestPersona, notice?: string) => {
     saveGuestPersona(persona);
@@ -96,6 +143,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
         saveGuestPersona(resolvedPersona);
         const guestSessionUser = buildGuestProfile(firebaseUser.uid, resolvedPersona, 'GST');
+        availableMembershipsRef.current = [];
+        setAvailableMemberships([]);
+        isGlobalSystemAdminRef.current = false;
         userRef.current = guestSessionUser;
         setUser(guestSessionUser);
         setGuestNotice(null);
@@ -140,6 +190,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         claimRole === 'system_admin' ||
         String(claimRole || '').toLowerCase() === 'super_admin';
 
+      isGlobalSystemAdminRef.current = Boolean(isGlobalSystemAdmin);
+
       let role: Role | null = isGlobalSystemAdmin
         ? 'system_admin'
         : claimRole || (data.role ? (String(data.role).toLowerCase() as Role) : null);
@@ -147,34 +199,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let organizationId: string | null =
         claimOrgId || data.organizationId || defaultOrganizationId || null;
 
-      // Single memberships query only if org or role is still unresolved
-      if (!role || !organizationId) {
-        try {
-          const memberships = await firestore.memberships.executeQuery({
-            where: [
-              { field: 'userId', operator: '==', value: actualUserId },
-              { field: 'status', operator: '==', value: 'ACTIVE' }
-            ]
+      // Query authenticated user's own ACTIVE memberships (allowed by firestore.rules)
+      let loadedMemberships: MembershipOption[] = [];
+      try {
+        const memberships = await firestore.memberships.executeQuery({
+          where: [
+            { field: 'userId', operator: '==', value: actualUserId },
+            { field: 'status', operator: '==', value: 'ACTIVE' }
+          ]
+        });
+
+        const byOrg = new Map<string, MembershipOption>();
+        for (const docItem of memberships as any[]) {
+          const mOrgId = typeof docItem?.organizationId === 'string' ? docItem.organizationId.trim() : '';
+          if (!mOrgId || byOrg.has(mOrgId)) continue;
+          const mRole = (docItem?.role ? String(docItem.role).toLowerCase() : (role || 'viewer')) as Role;
+          byOrg.set(mOrgId, {
+            organizationId: mOrgId,
+            role: isGlobalSystemAdmin ? 'system_admin' : mRole,
           });
-
-          if (memberships.length > 0) {
-            const targetOrg = defaultOrganizationId || organizationId;
-            const activeMembership =
-              (targetOrg ? memberships.find((d: any) => d.organizationId === targetOrg) : null) ||
-              memberships[0];
-
-            if (activeMembership) {
-              const membershipDoc = activeMembership as any;
-              organizationId = organizationId || membershipDoc.organizationId;
-              if (!role && membershipDoc.role) {
-                role = String(membershipDoc.role).toLowerCase() as Role;
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('Membership query failed:', err);
         }
+        loadedMemberships = Array.from(byOrg.values());
+      } catch (err) {
+        console.warn('Membership query failed:', err);
       }
+
+      // Only resolve org display names when user belongs to 2+ active orgs (zero overhead for single-org users)
+      if (loadedMemberships.length >= 2) {
+        const enriched = await Promise.allSettled(
+          loadedMemberships.map(async (m) => {
+            try {
+              const orgDoc = await firestore.organizations.getById(m.organizationId);
+              const name = (orgDoc as any)?.name;
+              return {
+                ...m,
+                displayName: typeof name === 'string' && name.trim() ? name.trim() : m.organizationId,
+              };
+            } catch {
+              return { ...m, displayName: m.organizationId };
+            }
+          })
+        );
+        loadedMemberships = enriched.map((res, idx) =>
+          res.status === 'fulfilled'
+            ? res.value
+            : { ...loadedMemberships[idx], displayName: loadedMemberships[idx].organizationId }
+        );
+
+        const storedOrgId = getStoredActiveOrgId();
+        const storedMatch = storedOrgId ? loadedMemberships.find((m) => m.organizationId === storedOrgId) : undefined;
+        if (storedMatch) {
+          organizationId = storedMatch.organizationId;
+          role = isGlobalSystemAdmin ? 'system_admin' : storedMatch.role;
+        } else {
+          const defaultMatch =
+            (organizationId ? loadedMemberships.find((m) => m.organizationId === organizationId) : undefined) ||
+            (defaultOrganizationId ? loadedMemberships.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
+            loadedMemberships[0];
+          organizationId = defaultMatch.organizationId;
+          if (!role) role = defaultMatch.role;
+          setStoredActiveOrgId(defaultMatch.organizationId);
+        }
+      } else if (loadedMemberships.length === 1 && (!role || !organizationId)) {
+        const activeMembership = loadedMemberships[0];
+        organizationId = organizationId || activeMembership.organizationId;
+        if (!role) role = activeMembership.role;
+      }
+
+      availableMembershipsRef.current = loadedMemberships;
+      setAvailableMemberships(loadedMemberships);
 
       // Allow system_admin users without a tenant claim to access the default org workspace
       if (isGlobalSystemAdmin && !organizationId) {
@@ -264,6 +357,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (refreshedRole && refreshedOrgId) {
         setUser(prev => {
           if (!prev) return prev;
+          // Preserve a validated multi-org switch across silent token refreshes
+          const activeMemberships = availableMembershipsRef.current;
+          const storedOrgId = getStoredActiveOrgId();
+          const hasSwitchedSelection =
+            activeMemberships.length >= 2 &&
+            Boolean(storedOrgId) &&
+            activeMemberships.some((m) => m.organizationId === storedOrgId) &&
+            prev.organizationId === storedOrgId;
+
+          if (hasSwitchedSelection) {
+            return prev;
+          }
+
           const next = {
             ...prev,
             role: prev.role === 'system_admin' ? 'system_admin' : refreshedRole,
@@ -411,11 +517,92 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [enterFallbackGuest]);
 
+  const switchOrganization = useCallback(async (targetOrgId: string): Promise<{ ok: boolean; error?: string }> => {
+    const activeFirebaseUser = fireUser || auth?.currentUser;
+    if (!activeFirebaseUser || activeFirebaseUser.isAnonymous || !userRef.current) {
+      return { ok: false, error: 'Organization switching is only available for signed-in staff accounts.' };
+    }
+    const cleanTarget = (targetOrgId || '').trim();
+    if (!cleanTarget) {
+      return { ok: false, error: 'Invalid organization ID.' };
+    }
+    const membership = availableMembershipsRef.current.find((m) => m.organizationId === cleanTarget);
+    if (!membership) {
+      return { ok: false, error: 'You do not hold an active membership for that organization.' };
+    }
+    if (userRef.current.organizationId === cleanTarget) {
+      return { ok: true };
+    }
+    if (switchingOrgRef.current) {
+      return { ok: false, error: 'Switch already in progress.' };
+    }
+
+    switchingOrgRef.current = true;
+    setIsSwitchingOrg(true);
+    try {
+      const current = userRef.current;
+      let nextRole: Role = isGlobalSystemAdminRef.current ? 'system_admin' : membership.role;
+      let nextName = current.name;
+      let nextDisplayName = current.displayName || current.name;
+      let nextPhone = current.phone;
+      let nextPhoto = current.photoFileName;
+      let nextStaffCode = current.staffCode;
+
+      try {
+        const staffDocSnap = await firestore.staff.getById(cleanTarget, activeFirebaseUser.uid);
+        if (staffDocSnap) {
+          const staffData = staffDocSnap as any;
+          if (staffData.status && String(staffData.status).toUpperCase() !== UserStatus.ACTIVE) {
+            return { ok: false, error: 'Your staff profile in that organization is inactive or suspended.' };
+          }
+          if (!isGlobalSystemAdminRef.current && staffData.role) {
+            nextRole = String(staffData.role).toLowerCase() as Role;
+          }
+          nextName = staffData.displayName || [staffData.firstName, staffData.lastName].filter(Boolean).join(' ') || nextName;
+          nextDisplayName = staffData.displayName || nextName;
+          nextPhone = staffData.phone || nextPhone;
+          nextPhoto = staffData.avatarUrl || nextPhoto;
+          nextStaffCode = staffData.staffCode;
+        }
+      } catch (e) {
+        console.warn('[Auth Context] Staff doc lookup skipped during org switch:', e);
+      }
+
+      setStoredActiveOrgId(cleanTarget);
+
+      const nextUser: UserProfile = {
+        ...current,
+        organizationId: cleanTarget,
+        role: nextRole,
+        name: nextName,
+        displayName: nextDisplayName,
+        phone: nextPhone,
+        photoFileName: nextPhoto,
+        staffCode: nextStaffCode,
+        sessionId: `SEC-${Date.now()}`,
+      };
+      userRef.current = nextUser;
+      setUser(nextUser);
+      setAuthError(null);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to switch organization.' };
+    } finally {
+      switchingOrgRef.current = false;
+      setIsSwitchingOrg(false);
+    }
+  }, [fireUser]);
+
   const logout = async () => {
     try {
       qrAutoSignInAttemptedRef.current = false;
       clearGuestPersona();
+      clearStoredActiveOrgId();
       await logoutUser();
+      availableMembershipsRef.current = [];
+      setAvailableMemberships([]);
+      isGlobalSystemAdminRef.current = false;
+      setIsSwitchingOrg(false);
       userRef.current = null;
       setUser(null);
       setGuestNotice(null);
@@ -476,7 +663,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, authError, guestNotice, logout, updateUser, retryInit, refreshToken, bootstrapSystemAdmin, enterFallbackGuest, clearGuestNotice }}>
+    <AuthContext.Provider value={{
+      user,
+      loading,
+      authError,
+      guestNotice,
+      availableMemberships,
+      activeOrganizationId: user?.organizationId || null,
+      isSwitchingOrg,
+      switchOrganization,
+      logout,
+      updateUser,
+      retryInit,
+      refreshToken,
+      bootstrapSystemAdmin,
+      enterFallbackGuest,
+      clearGuestNotice
+    }}>
       {children}
     </AuthContext.Provider>
   );

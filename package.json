@@ -9,7 +9,7 @@
     "start": "node server.ts",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "jest --config jest.rules.config.cjs tests/securityAndWorkflow.test.ts",
+    "test": "jest --config jest.rules.config.cjs tests/securityAndWorkflow.test.ts tests/procurementAndOrg.test.ts",
     "test:rules": "firebase emulators:exec --only firestore \"jest --config jest.rules.config.cjs firestore.rules.test.ts\"",
     "preview": "vite preview",
     "deploy": "npm run build && firebase deploy --only hosting"

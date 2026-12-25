@@ -7,12 +7,14 @@ export const APP_CONTACT_EMAIL = 'support@rest.app';
 
 export interface AppFooterProps {
   onOpenHelp?: () => void;
+  onOpenLocation?: () => void;
   variant?: 'default' | 'dark';
   className?: string;
 }
 
 export const AppFooter: React.FC<AppFooterProps> = ({
   onOpenHelp,
+  onOpenLocation,
   variant = 'default',
   className = '',
 }) => {
@@ -48,6 +50,20 @@ export const AppFooter: React.FC<AppFooterProps> = ({
             <i className="fas fa-envelope text-[10px]" aria-hidden="true"></i>
             <span>{APP_CONTACT_EMAIL}</span>
           </a>
+
+          {onOpenLocation && (
+            <>
+              <span className={dividerClasses} aria-hidden="true">|</span>
+              <button
+                type="button"
+                onClick={onOpenLocation}
+                className={`inline-flex items-center gap-1.5 font-semibold rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
+              >
+                <i className="fas fa-location-dot text-[10px]" aria-hidden="true"></i>
+                <span>Find Us</span>
+              </button>
+            </>
+          )}
 
           {onOpenHelp && (
             <>

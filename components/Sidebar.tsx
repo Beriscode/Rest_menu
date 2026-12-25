@@ -3,6 +3,7 @@ import { Role, Permission, RoleDefinition, ShiftRecord, ShiftStatus } from '../t
 import { RESTAURANT_NAME } from '../constants';
 import { RestMenuLogo } from './RestMenuLogo';
 import { useRole } from '../hooks/useRole';
+import { OrgSwitcher } from './OrgSwitcher';
 
 interface UserProfile {
     name: string;
@@ -94,6 +95,7 @@ interface SidebarProps {
   mockModeActive?: boolean;
   mockTier?: 'basic' | 'pro';
   onOpenHelp?: () => void;
+  onOrgSwitched?: (result: { ok: boolean; orgName?: string; error?: string }) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({ 
@@ -115,7 +117,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   organizationPlan,
   mockModeActive,
   mockTier,
-  onOpenHelp
+  onOpenHelp,
+  onOrgSwitched
 }) => {
   const userRoleDef = roleDefinitions.find(r => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
@@ -280,6 +283,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </div>
               )}
 
+              <OrgSwitcher
+                mockModeActive={mockModeActive}
+                onMobileClose={onMobileClose}
+                onSwitched={onOrgSwitched}
+              />
+
               <div className="flex items-center gap-1">
                 {canOpenAdmin && (
                   <button
@@ -377,6 +386,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   {user.name.charAt(0)}
                 </button>
               )}
+              <OrgSwitcher
+                isCollapsed
+                mockModeActive={mockModeActive}
+                onSwitched={onOrgSwitched}
+              />
               {canOpenAdmin && (
                 <button
                   type="button"
