@@ -524,6 +524,87 @@ export const PurchaseOrdersPanel: React.FC<PurchaseOrdersPanelProps> = ({
     }
   };
 
+  const handleExportCsv = () => {
+    if (filteredOrders.length === 0) return;
+    const escapeCsvCell = (value: unknown): string => {
+      const str = String(value ?? '');
+      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+
+    const headers = [
+      'PO Number',
+      'Supplier',
+      'Status',
+      'Order Date',
+      'Expected Delivery',
+      'Item',
+      'Unit',
+      'Quantity',
+      'Unit Cost (ETB)',
+      'Line Total (ETB)',
+      'PO Total (ETB)',
+      'Notes',
+    ];
+    const rows: string[] = [headers.map(escapeCsvCell).join(',')];
+
+    for (const po of filteredOrders) {
+      const lines = po.lineItems || [];
+      if (lines.length === 0) {
+        rows.push(
+          [
+            po.poNumber,
+            po.supplierName,
+            po.status,
+            formatDate(po.orderDate),
+            formatDate(po.expectedDeliveryDate),
+            '',
+            '',
+            '',
+            '',
+            '',
+            po.totalAmount,
+            po.notes || '',
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      } else {
+        for (const li of lines) {
+          rows.push(
+            [
+              po.poNumber,
+              po.supplierName,
+              po.status,
+              formatDate(po.orderDate),
+              formatDate(po.expectedDeliveryDate),
+              li.inventoryItemName,
+              li.unit,
+              li.quantity,
+              li.unitCost,
+              li.totalCost,
+              po.totalAmount,
+              po.notes || '',
+            ]
+              .map(escapeCsvCell)
+              .join(',')
+          );
+        }
+      }
+    }
+
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute('download', `purchase-orders-${dateStamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setFeedback({ type: 'success', message: `Exported ${filteredOrders.length} purchase order(s) to CSV.` });
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-top-4 duration-300">
       <div className="bg-white dark:bg-slate-900 p-6 md:p-8 rounded-[3rem] shadow-premium border border-slate-100 dark:border-slate-800 space-y-6">
@@ -540,12 +621,21 @@ export const PurchaseOrdersPanel: React.FC<PurchaseOrdersPanelProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {!canManage && (
               <span className="px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
                 <i className="fas fa-eye mr-1.5"></i>Read-Only
               </span>
             )}
+            <button
+              type="button"
+              disabled={filteredOrders.length === 0}
+              onClick={handleExportCsv}
+              className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 text-[10px] font-black uppercase tracking-widest hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-2"
+            >
+              <i className="fas fa-file-csv text-emerald-600 dark:text-emerald-400"></i>
+              Export CSV
+            </button>
             {canManage && (
               <button
                 type="button"

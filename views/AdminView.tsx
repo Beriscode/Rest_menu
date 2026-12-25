@@ -36,6 +36,9 @@ import { SuppliersPanel } from '../components/SuppliersPanel';
 import { PurchaseOrdersPanel } from '../components/PurchaseOrdersPanel';
 import { GoodsReceivingPanel } from '../components/GoodsReceivingPanel';
 import { AccountsPayablePanel } from '../components/AccountsPayablePanel';
+import { CategoryManagerModal, CategoryFormPayload } from '../components/CategoryManagerModal';
+import { MenuItemFormModal, MenuItemFormPayload } from '../components/MenuItemFormModal';
+import { TableFormModal, TableFormPayload } from '../components/TableFormModal';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
@@ -96,9 +99,15 @@ interface AdminViewProps {
     onAddTask?: (task: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'createdByCode'>) => void;
     onUpdateTask?: (task: Task) => void;
     onDeleteTask?: (id: string) => void;
+    onCreateTable?: (table: Omit<Table, 'id'>) => Promise<boolean> | boolean | void;
     onUpdateTable?: (table: Table) => Promise<boolean> | boolean | void;
+    onDeleteTable?: (tableId: string) => Promise<boolean> | boolean | void;
+    onSaveCategory?: (payload: CategoryFormPayload) => Promise<boolean> | boolean | void;
+    onDeleteCategory?: (categoryId: string) => Promise<boolean> | boolean | void;
     onAddMenuItems?: (items: Partial<MenuItem>[]) => Promise<boolean> | boolean | void;
+    onCreateMenuItem?: (item: Omit<MenuItemFormPayload, 'id'>) => Promise<boolean> | boolean | void;
     onUpdateMenuItem?: (item: MenuItem) => Promise<boolean> | boolean | void;
+    onDeleteMenuItem?: (itemId: string) => Promise<boolean> | boolean | void;
     onUpdateStaffStatus?: (phone: string, status: UserStatus) => Promise<void> | void;
     onUpdateStaffRole?: (staffId: string, role: Role) => Promise<void> | void;
     onRegisterStaff?: (name: string, email: string, role: Role, password: string) => Promise<void>;
@@ -591,7 +600,11 @@ const AdminView: React.FC<AdminViewProps> = ({
     onAddTask,
     onUpdateTask,
     onDeleteTask,
+    onCreateTable,
     onUpdateTable,
+    onDeleteTable,
+    onSaveCategory,
+    onDeleteCategory,
     onUpdateStaffStatus,
     onUpdateStaffRole,
     onRegisterStaff,
@@ -599,7 +612,9 @@ const AdminView: React.FC<AdminViewProps> = ({
     onArchiveStaffProfile,
     onSavePersonnelSettings,
     onAddMenuItems,
+    onCreateMenuItem,
     onUpdateMenuItem,
+    onDeleteMenuItem,
     currentUserRole,
     onCreateIngredient,
     onUpdateIngredient,
@@ -1171,68 +1186,96 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [qrCopyError, setQrCopyError] = useState<string | null>(null);
     const qrPreviewRef = useRef<HTMLDivElement>(null);
     const [togglingMenuMap, setTogglingMenuMap] = useState<Record<string, boolean>>({});
-    const [editingMenuItem, setEditingMenuItem] = useState<MenuItem | null>(null);
-    const [menuItemForm, setMenuItemForm] = useState({
-        name: '',
-        description: '',
-        categoryId: '',
-        price: '0',
-        image: '',
-        available: true,
-        visible_to_guest: true
-    });
-    const [isSavingMenuItem, setIsSavingMenuItem] = useState(false);
-    const [menuItemFormError, setMenuItemFormError] = useState<string | null>(null);
+    const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+    const [menuItemModalState, setMenuItemModalState] = useState<{
+        isOpen: boolean;
+        mode: 'create' | 'edit' | 'duplicate';
+        item: MenuItem | null;
+    }>({ isOpen: false, mode: 'create', item: null });
+    const [menuItemToDelete, setMenuItemToDelete] = useState<MenuItem | null>(null);
+    const [isTableModalOpen, setIsTableModalOpen] = useState(false);
+    const [editingTable, setEditingTable] = useState<Table | null>(null);
+    const [tableToDelete, setTableToDelete] = useState<Table | null>(null);
 
-    const openEditMenuItem = (item: MenuItem) => {
-        setMenuItemFormError(null);
-        setEditingMenuItem(item);
-        setMenuItemForm({
-            name: item.name,
-            description: item.description || '',
-            categoryId: item.categoryId || categories[0]?.id || '',
-            price: String(item.price),
-            image: item.image || '',
-            available: item.status === MenuItemStatus.AVAILABLE,
-            visible_to_guest: Boolean(item.visible_to_guest)
-        });
+    const openCreateMenuItem = () => {
+        setMenuItemModalState({ isOpen: true, mode: 'create', item: null });
     };
 
-    const handleSaveMenuItemForm = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!editingMenuItem || !onUpdateMenuItem || isSavingMenuItem) return;
-        const trimmedName = menuItemForm.name.trim();
-        if (!trimmedName) {
-            setMenuItemFormError('Item name is required.');
-            return;
-        }
-        const parsedPrice = Number(menuItemForm.price);
-        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
-            setMenuItemFormError('Price must be a valid non-negative number.');
-            return;
-        }
-        setMenuItemFormError(null);
-        setIsSavingMenuItem(true);
-        try {
+    const openEditMenuItem = (item: MenuItem) => {
+        setMenuItemModalState({ isOpen: true, mode: 'edit', item });
+    };
+
+    const openDuplicateMenuItem = (item: MenuItem) => {
+        setMenuItemModalState({ isOpen: true, mode: 'duplicate', item });
+    };
+
+    const handleSubmitMenuItemModal = async (payload: MenuItemFormPayload): Promise<boolean> => {
+        if (menuItemModalState.mode === 'edit' && menuItemModalState.item && onUpdateMenuItem) {
             const ok = await onUpdateMenuItem({
-                ...editingMenuItem,
-                name: trimmedName,
-                description: menuItemForm.description.trim(),
-                categoryId: menuItemForm.categoryId || categories[0]?.id || editingMenuItem.categoryId,
-                price: Math.round(parsedPrice * 100) / 100,
-                image: menuItemForm.image.trim(),
-                status: menuItemForm.available ? MenuItemStatus.AVAILABLE : MenuItemStatus.UNAVAILABLE,
-                available: menuItemForm.available,
-                visible_to_guest: menuItemForm.visible_to_guest
+                ...menuItemModalState.item,
+                name: payload.name,
+                description: payload.description,
+                categoryId: payload.categoryId,
+                price: payload.price,
+                image: payload.image,
+                status: payload.available ? MenuItemStatus.AVAILABLE : MenuItemStatus.UNAVAILABLE,
+                available: payload.available,
+                visible_to_guest: payload.visible_to_guest,
             });
-            if (ok !== false) {
-                setEditingMenuItem(null);
-            }
-        } catch (err: any) {
-            setMenuItemFormError(err?.message || 'Failed to save menu item.');
-        } finally {
-            setIsSavingMenuItem(false);
+            return ok !== false;
         }
+        if (onCreateMenuItem) {
+            const ok = await onCreateMenuItem({
+                name: payload.name,
+                description: payload.description,
+                categoryId: payload.categoryId,
+                price: payload.price,
+                image: payload.image,
+                available: payload.available,
+                visible_to_guest: payload.visible_to_guest,
+            });
+            return ok !== false;
+        }
+        return false;
+    };
+
+    const handleSubmitTableModal = async (payload: TableFormPayload): Promise<boolean> => {
+        if (editingTable && onUpdateTable) {
+            const ok = await onUpdateTable({
+                ...editingTable,
+                number: payload.number,
+                capacity: payload.capacity,
+                zoneId: payload.zoneId,
+                shape: payload.shape,
+                status: payload.status,
+                x: payload.x,
+                y: payload.y,
+            });
+            return ok !== false;
+        }
+        if (onCreateTable) {
+            const ok = await onCreateTable({
+                number: payload.number,
+                capacity: payload.capacity,
+                zoneId: payload.zoneId,
+                shape: payload.shape,
+                status: payload.status,
+                x: payload.x,
+                y: payload.y,
+            });
+            return ok !== false;
+        }
+        return false;
+    };
+
+    const getTableBlockers = (tableId: string) => {
+        const activeOrderCount = orders.filter(
+            o => o.tableId === tableId && !['COMPLETED', 'CANCELLED', 'PAID'].includes(String(o.status))
+        ).length;
+        const activeReservationCount = reservations.filter(
+            r => r.tableId === tableId && ![ReservationStatus.COMPLETED, ReservationStatus.CANCELLED, ReservationStatus.NO_SHOW].includes(r.status)
+        ).length;
+        return { activeOrderCount, activeReservationCount };
     };
 
     const openQRGenerator = (type?: 'ITEM' | 'CATEGORY' | 'TABLE', targetId?: string) => {
@@ -1776,6 +1819,27 @@ const AdminView: React.FC<AdminViewProps> = ({
                                     Add Record ({menu.length}/{Number.isFinite(mockMode.entitlements.maxRecords) ? mockMode.entitlements.maxRecords : '∞'})
                                 </button>
                             )}
+                            {canManageMenu && onSaveCategory && (
+                                <button
+                                    type="button"
+                                    onClick={() => setIsCategoryModalOpen(true)}
+                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors border whitespace-nowrap shrink-0 bg-white dark:bg-[#13211a] hover:bg-slate-50 dark:hover:bg-[#1a2c23] border-slate-300 dark:border-[#334b3f] text-slate-800 dark:text-slate-100 cursor-pointer"
+                                >
+                                    <i className="fas fa-tags text-xs"></i>
+                                    Categories
+                                </button>
+                            )}
+                            {canManageMenu && onCreateMenuItem && (
+                                <button
+                                    type="button"
+                                    disabled={Boolean(mockMode && menu.length >= mockMode.entitlements.maxRecords)}
+                                    onClick={openCreateMenuItem}
+                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors border whitespace-nowrap shrink-0 bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    <i className="fas fa-plus text-xs"></i>
+                                    Add Menu Item
+                                </button>
+                            )}
                             {canManageMenu && (
                                 <button
                                     onClick={() => {
@@ -1828,18 +1892,31 @@ const AdminView: React.FC<AdminViewProps> = ({
                                     Manage physical station capacity, monitor real-time dining state, and produce direct guest QR ordering overlays
                                 </p>
                             </div>
-                            <button
-                                onClick={() => openQRGenerator('TABLE')}
-                                className="px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white rounded-xl flex items-center gap-2 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-sm self-stretch md:self-auto justify-center shrink-0"
-                            >
-                                <i className="fas fa-qrcode text-sm"></i>
-                                Master Table QR Linker
-                            </button>
+                            <div className="flex flex-wrap gap-2 self-stretch md:self-auto shrink-0">
+                                {canManageFloor && onCreateTable && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setEditingTable(null); setIsTableModalOpen(true); }}
+                                        className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center gap-2 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-sm justify-center flex-1 md:flex-none"
+                                    >
+                                        <i className="fas fa-plus text-xs"></i>
+                                        Add Table
+                                    </button>
+                                )}
+                                <button
+                                    onClick={() => openQRGenerator('TABLE')}
+                                    className="px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white rounded-xl flex items-center gap-2 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-sm justify-center flex-1 md:flex-none"
+                                >
+                                    <i className="fas fa-qrcode text-sm"></i>
+                                    Master Table QR Linker
+                                </button>
+                            </div>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 animate-in fade-in duration-500">
                             {tables.map(table => {
                                 const tableStatus = table.status || 'AVAILABLE';
+                                const { activeOrderCount, activeReservationCount } = getTableBlockers(table.id);
                                 return (
                                     <div key={table.id} className="bg-white dark:bg-[#0e1b14] p-6 rounded-3xl border border-slate-200 dark:border-[#263830] shadow-sm flex flex-col items-center text-center group hover:border-brand-600/50 dark:hover:border-[#84cc16]/50 transition-all relative">
                                         
@@ -1850,6 +1927,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 ${tableStatus === 'AVAILABLE' ? 'bg-emerald-50 border-emerald-600 text-emerald-900 dark:bg-emerald-950/60 dark:border-emerald-400 dark:text-emerald-200' : 
                                                   tableStatus === 'OCCUPIED' ? 'bg-brand-50 border-brand-600 text-brand-900 dark:bg-brand-950/60 dark:border-[#84cc16] dark:text-[#d9f99d]' : 
                                                   tableStatus === 'RESERVED' ? 'bg-amber-50 border-amber-600 text-amber-900 dark:bg-amber-950/60 dark:border-amber-400 dark:text-amber-200' : 
+                                                  String(tableStatus) === 'MAINTENANCE' ? 'bg-slate-100 border-slate-500 text-slate-800 dark:bg-slate-900 dark:border-slate-500 dark:text-slate-200' :
                                                   'bg-rose-50 border-rose-600 text-rose-900 dark:bg-rose-950/60 dark:border-rose-400 dark:text-rose-200'}`}
                                             >
                                                 <span className="font-black text-2xl tracking-tight leading-none text-slate-900 dark:text-white tabular-nums">{table.number}</span>
@@ -1861,6 +1939,16 @@ const AdminView: React.FC<AdminViewProps> = ({
                                         <div className="space-y-1 mb-4">
                                             <h4 className="font-black text-sm uppercase tracking-tight text-slate-900 dark:text-white">Station {table.number}</h4>
                                             <p className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">Capacity Limit: {table.capacity} Guests</p>
+                                            {table.zoneId && (
+                                                <p className="text-[11px] font-semibold text-brand-700 dark:text-[#84cc16]">{table.zoneId}</p>
+                                            )}
+                                            {(activeOrderCount > 0 || activeReservationCount > 0) && (
+                                                <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                                    {activeOrderCount > 0 ? `${activeOrderCount} active order${activeOrderCount === 1 ? '' : 's'}` : ''}
+                                                    {activeOrderCount > 0 && activeReservationCount > 0 ? ' · ' : ''}
+                                                    {activeReservationCount > 0 ? `${activeReservationCount} active res.` : ''}
+                                                </p>
+                                            )}
                                         </div>
 
                                         {/* Status Switcher Select */}
@@ -1883,18 +1971,45 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 <option value="OCCUPIED">🔵 Occupied</option>
                                                 <option value="RESERVED">🟡 Reserved</option>
                                                 <option value="PENDING_CLEANING">🔴 Clean Pending</option>
+                                                <option value="MAINTENANCE">⚫ Out of Service</option>
                                             </select>
                                         </div>
 
                                         {/* Action buttons */}
-                                        <div className="w-full mt-auto pt-4 border-t border-slate-200 dark:border-[#263830]">
+                                        <div className="w-full mt-auto pt-4 border-t border-slate-200 dark:border-[#263830] space-y-2">
                                             <button
                                                 onClick={() => openQRGenerator('TABLE', table.id)}
-                                                className="w-full h-11 bg-[#0e1a13] hover:bg-brand-700 dark:bg-brand-600 dark:hover:bg-brand-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
+                                                className="w-full h-10 bg-[#0e1a13] hover:bg-brand-700 dark:bg-brand-600 dark:hover:bg-brand-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
                                             >
                                                 <i className="fas fa-qrcode text-xs"></i>
                                                 Generate Table QR
                                             </button>
+                                            {canManageFloor && (onUpdateTable || onDeleteTable) && (
+                                                <div className="flex gap-2">
+                                                    {onUpdateTable && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setEditingTable(table); setIsTableModalOpen(true); }}
+                                                            className="flex-1 h-9 rounded-xl border border-slate-300 dark:border-[#334b3f] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#13211a] text-[11px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                                                        >
+                                                            <i className="fas fa-pen text-[10px]"></i>
+                                                            Edit
+                                                        </button>
+                                                    )}
+                                                    {onDeleteTable && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setTableToDelete(table)}
+                                                            disabled={tables.length <= 1}
+                                                            title={tables.length <= 1 ? 'At least one table must remain' : 'Delete table'}
+                                                            className="flex-1 h-9 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-[11px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                                        >
+                                                            <i className="fas fa-trash text-[10px]"></i>
+                                                            Delete
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                     </div>
                                 );
@@ -3462,16 +3577,39 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 </div>
                                             </div>
                                             <p className="text-xs font-medium text-slate-600 dark:text-slate-300 line-clamp-2 mb-4 leading-relaxed">{item.description}</p>
-                                            <div className="mt-auto pt-3 border-t border-slate-200 dark:border-[#263830] flex justify-between items-center">
-                                                <span className="text-xl font-black text-slate-900 dark:text-white tracking-tight tabular-nums">${item.price.toFixed(2)}</span>
-                                                {canManageMenu && onUpdateMenuItem && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openEditMenuItem(item)}
-                                                        className="text-[11px] font-bold uppercase text-brand-700 dark:text-[#84cc16] hover:underline transition-colors cursor-pointer"
-                                                    >
-                                                        Edit Entity
-                                                    </button>
+                                            <div className="mt-auto pt-3 border-t border-slate-200 dark:border-[#263830] flex flex-wrap justify-between items-center gap-2">
+                                                <span className="text-lg font-black text-slate-900 dark:text-white tracking-tight tabular-nums">ETB {item.price.toFixed(2)}</span>
+                                                {canManageMenu && (onUpdateMenuItem || onCreateMenuItem || onDeleteMenuItem) && (
+                                                    <div className="flex items-center gap-2">
+                                                        {onCreateMenuItem && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openDuplicateMenuItem(item)}
+                                                                className="text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:text-brand-700 dark:hover:text-[#84cc16] transition-colors cursor-pointer"
+                                                                title="Duplicate menu item"
+                                                            >
+                                                                Copy
+                                                            </button>
+                                                        )}
+                                                        {onUpdateMenuItem && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditMenuItem(item)}
+                                                                className="text-[11px] font-bold uppercase text-brand-700 dark:text-[#84cc16] hover:underline transition-colors cursor-pointer"
+                                                            >
+                                                                Edit
+                                                            </button>
+                                                        )}
+                                                        {onDeleteMenuItem && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setMenuItemToDelete(item)}
+                                                                className="text-[11px] font-bold uppercase text-rose-600 dark:text-rose-400 hover:underline transition-colors cursor-pointer"
+                                                            >
+                                                                Delete
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </div>
                                         </div>
@@ -6543,112 +6681,69 @@ const AdminView: React.FC<AdminViewProps> = ({
                 </div>
             )}
 
-            {/* Edit Menu Item Modal */}
-            {editingMenuItem && (
-                <div className="fixed inset-0 z-[650] flex items-center justify-center p-4 sm:p-6">
-                    <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" onClick={() => !isSavingMenuItem && setEditingMenuItem(null)}></div>
-                    <form onSubmit={handleSaveMenuItemForm} className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-lg relative z-10 overflow-hidden border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
-                        <header className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
-                            <div>
-                                <h3 className="text-lg font-black uppercase tracking-tight">Edit Menu Item</h3>
-                                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Update catalogue entry details and pricing</p>
-                            </div>
-                            <button type="button" onClick={() => setEditingMenuItem(null)} disabled={isSavingMenuItem} className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer">
-                                <i className="fas fa-times"></i>
-                            </button>
-                        </header>
-                        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
-                            {menuItemFormError && (
-                                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs font-bold">
-                                    {menuItemFormError}
-                                </div>
-                            )}
-                            <div className="space-y-1">
-                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Name *</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={menuItemForm.name}
-                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, name: e.target.value }))}
-                                    className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold focus:outline-none focus:border-brand-600"
-                                />
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                <div className="space-y-1">
-                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Category</label>
-                                    <select
-                                        value={menuItemForm.categoryId}
-                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, categoryId: e.target.value }))}
-                                        className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold focus:outline-none focus:border-brand-600"
-                                    >
-                                        {categories.map(cat => (
-                                            <option key={cat.id} value={cat.id}>{cat.name}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div className="space-y-1">
-                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Price ($) *</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
-                                        required
-                                        value={menuItemForm.price}
-                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, price: e.target.value }))}
-                                        className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold tabular-nums focus:outline-none focus:border-brand-600"
-                                    />
-                                </div>
-                            </div>
-                            <div className="space-y-1">
-                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Description</label>
-                                <textarea
-                                    rows={3}
-                                    value={menuItemForm.description}
-                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, description: e.target.value }))}
-                                    className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium focus:outline-none focus:border-brand-600 resize-none"
-                                />
-                            </div>
-                            <div className="space-y-1">
-                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Image URL</label>
-                                <input
-                                    type="text"
-                                    value={menuItemForm.image}
-                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, image: e.target.value }))}
-                                    className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono focus:outline-none focus:border-brand-600"
-                                />
-                            </div>
-                            <div className="flex flex-wrap gap-6 pt-2">
-                                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={menuItemForm.available}
-                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, available: e.target.checked }))}
-                                        className="rounded"
-                                    />
-                                    Available for ordering
-                                </label>
-                                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={menuItemForm.visible_to_guest}
-                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, visible_to_guest: e.target.checked }))}
-                                        className="rounded"
-                                    />
-                                    Visible to QR guests
-                                </label>
-                            </div>
-                        </div>
-                        <footer className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/50">
-                            <button type="button" onClick={() => setEditingMenuItem(null)} disabled={isSavingMenuItem} className="h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold uppercase cursor-pointer">
-                                Cancel
-                            </button>
-                            <button type="submit" disabled={isSavingMenuItem} className="h-10 px-5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold uppercase cursor-pointer disabled:opacity-60">
-                                {isSavingMenuItem ? 'Saving...' : 'Save Changes'}
-                            </button>
-                        </footer>
-                    </form>
-                </div>
-            )}
+            {/* Category Manager Modal */}
+            <CategoryManagerModal
+                isOpen={isCategoryModalOpen}
+                onClose={() => setIsCategoryModalOpen(false)}
+                categories={categories}
+                menu={menu}
+                onSaveCategory={onSaveCategory}
+                onDeleteCategory={onDeleteCategory}
+            />
+
+            {/* Manual Menu Item Create / Edit / Duplicate Modal */}
+            <MenuItemFormModal
+                isOpen={menuItemModalState.isOpen}
+                mode={menuItemModalState.mode}
+                initialItem={menuItemModalState.item}
+                categories={categories}
+                onClose={() => setMenuItemModalState({ isOpen: false, mode: 'create', item: null })}
+                onSubmit={handleSubmitMenuItemModal}
+            />
+
+            {/* Delete Menu Item Confirmation Modal */}
+            <ConfirmationModal
+                isOpen={!!menuItemToDelete}
+                onClose={() => setMenuItemToDelete(null)}
+                onConfirm={() => {
+                    if (menuItemToDelete && onDeleteMenuItem) {
+                        void onDeleteMenuItem(menuItemToDelete.id);
+                    }
+                    setMenuItemToDelete(null);
+                }}
+                title={menuItemToDelete ? `Delete "${menuItemToDelete.name}"?` : 'Delete Menu Item?'}
+                message="This removes the menu item from your active catalogue and QR guest menu."
+            />
+
+            {/* Table Create / Edit Modal */}
+            <TableFormModal
+                isOpen={isTableModalOpen}
+                initialTable={editingTable}
+                existingTables={tables}
+                onClose={() => { setIsTableModalOpen(false); setEditingTable(null); }}
+                onSubmit={handleSubmitTableModal}
+            />
+
+            {/* Delete Table Confirmation Modal */}
+            <ConfirmationModal
+                isOpen={!!tableToDelete}
+                onClose={() => setTableToDelete(null)}
+                onConfirm={() => {
+                    if (tableToDelete && onDeleteTable) {
+                        void onDeleteTable(tableToDelete.id);
+                    }
+                    setTableToDelete(null);
+                }}
+                title={tableToDelete ? `Delete Table ${tableToDelete.number}?` : 'Delete Table?'}
+                message={(() => {
+                    if (!tableToDelete) return 'Remove this table from the floor plan?';
+                    const { activeOrderCount, activeReservationCount } = getTableBlockers(tableToDelete.id);
+                    if (activeOrderCount > 0 || activeReservationCount > 0) {
+                        return `Blocked: Table ${tableToDelete.number} currently has ${activeOrderCount} active order${activeOrderCount === 1 ? '' : 's'} and ${activeReservationCount} active reservation${activeReservationCount === 1 ? '' : 's'}. Complete or reassign them before deleting.`;
+                    }
+                    return `This removes Table ${tableToDelete.number} from the floor plan and disables its QR link.`;
+                })()}
+            />
 
             {/* Elegant QR Code Generator Modal */}
             {isQRModalOpen && (() => {

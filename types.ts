@@ -94,6 +94,7 @@ export enum TableStatus {
   OCCUPIED = 'OCCUPIED',
   RESERVED = 'RESERVED',
   PENDING_CLEANING = 'PENDING_CLEANING',
+  MAINTENANCE = 'MAINTENANCE',
 }
 
 // =======================
@@ -252,6 +253,9 @@ export interface MenuCategory {
   id: string;
   name: string;
   icon: string;
+  description?: string;
+  sortOrder?: number;
+  status?: 'ACTIVE' | 'INACTIVE';
 }
 
 export interface Ingredient {
@@ -353,6 +357,7 @@ export interface Table {
   capacity: number;
   status: TableStatus;
   shape: 'CIRCLE' | 'SQUARE' | 'RECTANGLE';
+  zoneId?: string;
   assignedStaffId?: string;
   assignedStaffName?: string;
 }
@@ -375,7 +380,7 @@ export enum ActionOutcome {
   WARNING = 'WARNING',
 }
 
-export type EntityType = 'Order' | 'User' | 'Table' | 'MenuItem' | 'RoleDefinition' | 'Task' | 'InventoryItem' | 'Shift';
+export type EntityType = 'Order' | 'User' | 'Table' | 'MenuItem' | 'Category' | 'RoleDefinition' | 'Task' | 'InventoryItem' | 'Shift';
 
 export enum ShiftStatus {
   ACTIVE = 'ACTIVE',

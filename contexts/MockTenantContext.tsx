@@ -73,10 +73,15 @@ interface MockTenantContextValue {
   resetActiveTenantSeed: () => void;
   addMockRecord: (partial?: Partial<MenuItem>) => { ok: boolean; error?: string };
   updateMockRecord: (item: MenuItem) => boolean;
+  deleteMockRecord: (id: string) => boolean;
+  saveMockCategory: (cat: { id?: string; name: string; description?: string; sortOrder?: number; icon?: string }) => { ok: boolean; error?: string };
+  deleteMockCategory: (id: string) => { ok: boolean; error?: string };
   toggleMockRecordAvailability: (id: string) => void;
   toggleMockRecordGuestVisibility: (id: string) => void;
   inviteMockUser: (name: string, email: string, role: Role) => { ok: boolean; error?: string };
+  createMockTable: (table: Omit<Table, 'id'>) => { ok: boolean; error?: string };
   updateMockTable: (table: Table) => boolean;
+  deleteMockTable: (id: string) => boolean;
   addMockAuditLog: (action: string, targetType: string, targetId: string, notes?: string) => void;
   askMockAi: (question: string) => void;
   clearAiOutputs: () => void;
@@ -350,6 +355,75 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [addMockAuditLog]
   );
 
+  const deleteMockRecord = useCallback(
+    (id: string): boolean => {
+      const target = tenantState.records.find((r) => r.id === id);
+      if (!target) return false;
+      setTenantState((prev) => ({
+        ...prev,
+        records: prev.records.filter((r) => r.id !== id),
+      }));
+      addMockAuditLog('MENU_ITEM_DELETED', 'MenuItem', id, `Deleted "${target.name}".`);
+      return true;
+    },
+    [addMockAuditLog, tenantState.records]
+  );
+
+  const saveMockCategory = useCallback(
+    (cat: { id?: string; name: string; description?: string; sortOrder?: number; icon?: string }): { ok: boolean; error?: string } => {
+      const trimmedName = String(cat.name || '').trim();
+      if (!trimmedName) return { ok: false, error: 'Category name is required.' };
+      const sortOrder = Number.isFinite(Number(cat.sortOrder)) ? Math.round(Number(cat.sortOrder)) : tenantState.categories.length + 1;
+      const icon = String(cat.icon || 'fa-utensils').trim() || 'fa-utensils';
+      const description = String(cat.description || '').trim();
+
+      if (cat.id) {
+        setTenantState((prev) => ({
+          ...prev,
+          categories: prev.categories
+            .map((c) => (c.id === cat.id ? { ...c, name: trimmedName, description, sortOrder, icon } : c))
+            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
+        }));
+        addMockAuditLog('CATEGORY_UPDATED', 'Category', cat.id, `Updated category "${trimmedName}".`);
+        return { ok: true };
+      }
+
+      const newId = `${tenantState.tenantId}_cat_${Date.now()}`;
+      const nextCat: MenuCategory = {
+        id: newId,
+        name: trimmedName,
+        description,
+        sortOrder,
+        icon,
+        status: 'ACTIVE',
+      };
+      setTenantState((prev) => ({
+        ...prev,
+        categories: [...prev.categories, nextCat].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
+      }));
+      addMockAuditLog('CATEGORY_CREATED', 'Category', newId, `Created category "${trimmedName}".`);
+      return { ok: true };
+    },
+    [addMockAuditLog, tenantState.categories.length, tenantState.tenantId]
+  );
+
+  const deleteMockCategory = useCallback(
+    (id: string): { ok: boolean; error?: string } => {
+      if (tenantState.categories.length <= 1) {
+        return { ok: false, error: 'At least one category must remain in the catalogue.' };
+      }
+      const target = tenantState.categories.find((c) => c.id === id);
+      if (!target) return { ok: false, error: 'Category not found.' };
+      setTenantState((prev) => ({
+        ...prev,
+        categories: prev.categories.filter((c) => c.id !== id),
+      }));
+      addMockAuditLog('CATEGORY_DELETED', 'Category', id, `Deleted category "${target.name}".`);
+      return { ok: true };
+    },
+    [addMockAuditLog, tenantState.categories]
+  );
+
   const toggleMockRecordAvailability = useCallback(
     (id: string) => {
       setTenantState((prev) => ({
@@ -433,13 +507,50 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [activeBranch, activeRole, entitlements.maxUsers, mockUser?.staffCode, tenantState]
   );
 
+  const createMockTable = useCallback(
+    (table: Omit<Table, 'id'>): { ok: boolean; error?: string } => {
+      const normalizedNumber = String(table.number || '').trim();
+      if (!normalizedNumber) return { ok: false, error: 'Table number or label is required.' };
+      if (tenantState.tables.some((t) => t.number.trim().toLowerCase() === normalizedNumber.toLowerCase())) {
+        return { ok: false, error: `Table "${normalizedNumber}" already exists.` };
+      }
+      const newTable: Table = {
+        ...table,
+        id: `${tenantState.tenantId}_tbl_${Date.now()}`,
+        number: normalizedNumber,
+      };
+      setTenantState((prev) => ({
+        ...prev,
+        tables: [...prev.tables, newTable].sort((a, b) => a.number.localeCompare(b.number)),
+      }));
+      addMockAuditLog('TABLE_CREATED', 'Table', newTable.id, `Created Table ${normalizedNumber}.`);
+      return { ok: true };
+    },
+    [addMockAuditLog, tenantState.tables, tenantState.tenantId]
+  );
+
   const updateMockTable = useCallback((table: Table): boolean => {
     setTenantState((prev) => ({
       ...prev,
       tables: prev.tables.map((t) => (t.id === table.id ? { ...table } : t)),
     }));
+    addMockAuditLog('TABLE_UPDATED', 'Table', table.id, `Updated Table ${table.number}.`);
     return true;
-  }, []);
+  }, [addMockAuditLog]);
+
+  const deleteMockTable = useCallback(
+    (id: string): boolean => {
+      const target = tenantState.tables.find((t) => t.id === id);
+      if (!target) return false;
+      setTenantState((prev) => ({
+        ...prev,
+        tables: prev.tables.filter((t) => t.id !== id),
+      }));
+      addMockAuditLog('TABLE_DELETED', 'Table', id, `Deleted Table ${target.number}.`);
+      return true;
+    },
+    [addMockAuditLog, tenantState.tables]
+  );
 
   const aiSummary = useMemo(() => {
     if (!isMockModeActive || !entitlements.allowAiAnalytics) return null;
@@ -512,10 +623,15 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     resetActiveTenantSeed,
     addMockRecord,
     updateMockRecord,
+    deleteMockRecord,
+    saveMockCategory,
+    deleteMockCategory,
     toggleMockRecordAvailability,
     toggleMockRecordGuestVisibility,
     inviteMockUser,
+    createMockTable,
     updateMockTable,
+    deleteMockTable,
     addMockAuditLog,
     askMockAi,
     clearAiOutputs,

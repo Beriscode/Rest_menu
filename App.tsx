@@ -581,8 +581,15 @@ const App = () => {
             setCategoriesError(null);
           }
         } else {
-          const sorted = [...data].sort((a: any, b: any) => a.sortOrder - b.sortOrder);
-          setCategories(sorted as unknown as MenuCategory[]);
+          const sorted = [...data].sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          setCategories(sorted.map((cat: any) => ({
+            id: cat.id,
+            name: cat.name,
+            icon: cat.icon || 'fa-utensils',
+            description: cat.description || '',
+            sortOrder: Number.isFinite(Number(cat.sortOrder)) ? Number(cat.sortOrder) : 0,
+            status: cat.status || 'ACTIVE',
+          })) as MenuCategory[]);
           setCategoriesLoading(false);
           setCategoriesError(null);
         }
@@ -633,14 +640,15 @@ const App = () => {
         } else {
           const mappedTables: Table[] = data.map(doc => ({
             id: doc.id,
-            number: doc.name.replace('Table ', ''),
+            number: doc.name.replace(/^Table\s+/i, ''),
             x: doc.positionX,
             y: doc.positionY,
             capacity: doc.capacity,
             status: doc.status as TableStatus,
-            shape: doc.shape as any
+            shape: doc.shape as any,
+            ...(doc.zoneId ? { zoneId: doc.zoneId } : {}),
           }));
-          const sorted = mappedTables.sort((a,b) => a.number.localeCompare(b.number));
+          const sorted = mappedTables.sort((a,b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
           setTables(sorted);
           setTablesLoading(false);
           setTablesError(null);
@@ -2538,21 +2546,71 @@ const App = () => {
     }
   }, [user, hasPermission, handleCashierConfirmPayment, logAction, showQRToast]);
 
-  const handleUpdateTable = useCallback(async (updatedTable: Table): Promise<boolean> => {
+  const handleCreateTable = useCallback(async (newTable: Omit<Table, 'id'>): Promise<boolean> => {
+    const trimmedNumber = String(newTable.number || '').trim();
+    if (!trimmedNumber) {
+      showQRToast('Table number or label is required.', 'error');
+      return false;
+    }
+    const capacity = Math.round(Number(newTable.capacity));
+    if (!Number.isFinite(capacity) || !Number.isInteger(Number(newTable.capacity)) || capacity <= 0) {
+      showQRToast('Table capacity must be a positive whole number.', 'error');
+      return false;
+    }
+    if (!Object.values(TableStatus).includes(newTable.status)) {
+      showQRToast('Invalid table status selected.', 'error');
+      return false;
+    }
+    const normalizedZone = String(newTable.zoneId || '').trim();
     if (mock.isMockModeActive) {
-      return mock.updateMockTable(updatedTable);
+      const res = mock.createMockTable({
+        ...newTable,
+        number: trimmedNumber,
+        capacity,
+        ...(normalizedZone ? { zoneId: normalizedZone } : {}),
+      });
+      if (res.ok) showQRToast(`Created Table ${trimmedNumber} (mock).`, 'success');
+      else showQRToast(res.error || 'Failed to create table.', 'error');
+      return res.ok;
     }
     if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
-      showQRToast('Insufficient permissions to modify floor tables.', 'error');
+      showQRToast('Insufficient permissions to create floor tables.', 'error');
       return false;
     }
-    const x = Number(updatedTable.x);
-    const y = Number(updatedTable.y);
+    if (tables.some(t => t.number.trim().toLowerCase() === trimmedNumber.toLowerCase())) {
+      showQRToast(`Table "${trimmedNumber}" already exists in this branch.`, 'error');
+      return false;
+    }
+    const x = Number.isFinite(Number(newTable.x)) ? Math.round(Math.max(0, Math.min(100, Number(newTable.x)))) : 20;
+    const y = Number.isFinite(Number(newTable.y)) ? Math.round(Math.max(0, Math.min(100, Number(newTable.y)))) : 20;
+    const tableId = `tbl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      await firestore.tables.set(user.organizationId, tableId, {
+        name: `Table ${trimmedNumber}`,
+        positionX: x,
+        positionY: y,
+        capacity,
+        status: newTable.status as any,
+        shape: newTable.shape as any,
+        ...(normalizedZone ? { zoneId: normalizedZone } : {}),
+      }, user.uid || 'SYSTEM');
+      logAction('TABLE_CREATED', 'Table', tableId, ActionOutcome.SUCCESS, `Created Station ${trimmedNumber}.`);
+      showQRToast(`Created Table ${trimmedNumber}.`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to create table:', err);
+      showQRToast(err?.message || 'Failed to create table.', 'error');
+      return false;
+    }
+  }, [user, tables, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.createMockTable]);
+
+  const handleUpdateTable = useCallback(async (updatedTable: Table): Promise<boolean> => {
+    const trimmedNumber = String(updatedTable.number || '').trim();
+    if (!trimmedNumber) {
+      showQRToast('Table number or label is required.', 'error');
+      return false;
+    }
     const capacity = Math.round(Number(updatedTable.capacity));
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      showQRToast('Invalid table coordinates.', 'error');
-      return false;
-    }
     if (!Number.isFinite(capacity) || capacity <= 0) {
       showQRToast('Table capacity must be a positive whole number.', 'error');
       return false;
@@ -2561,23 +2619,98 @@ const App = () => {
       showQRToast('Invalid table status selected.', 'error');
       return false;
     }
+    const normalizedZone = String(updatedTable.zoneId || '').trim();
+    if (mock.isMockModeActive) {
+      const ok = mock.updateMockTable({
+        ...updatedTable,
+        number: trimmedNumber,
+        capacity,
+        ...(normalizedZone ? { zoneId: normalizedZone } : { zoneId: undefined }),
+      });
+      if (ok) showQRToast(`Updated Table ${trimmedNumber} (mock).`, 'success');
+      return ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to modify floor tables.', 'error');
+      return false;
+    }
+    const duplicate = tables.some(
+      t => t.id !== updatedTable.id && t.number.trim().toLowerCase() === trimmedNumber.toLowerCase()
+    );
+    if (duplicate) {
+      showQRToast(`Table "${trimmedNumber}" already exists in this branch.`, 'error');
+      return false;
+    }
+    const x = Number(updatedTable.x);
+    const y = Number(updatedTable.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      showQRToast('Invalid table coordinates.', 'error');
+      return false;
+    }
     try {
       await firestore.tables.update(user.organizationId, updatedTable.id, {
-        name: `Table ${String(updatedTable.number || '').trim()}`,
+        name: `Table ${trimmedNumber}`,
         positionX: Math.round(Math.max(0, Math.min(100, x))),
         positionY: Math.round(Math.max(0, Math.min(100, y))),
         capacity,
         status: updatedTable.status as any,
-        shape: updatedTable.shape as any
+        shape: updatedTable.shape as any,
+        zoneId: normalizedZone || '',
       }, user.uid || 'SYSTEM');
-      logAction('TABLE_UPDATED', 'Table', updatedTable.id, ActionOutcome.SUCCESS, `Station ${updatedTable.number} reconfigured.`);
+      logAction('TABLE_UPDATED', 'Table', updatedTable.id, ActionOutcome.SUCCESS, `Station ${trimmedNumber} reconfigured.`);
+      showQRToast(`Updated Table ${trimmedNumber}.`, 'success');
       return true;
     } catch (err: any) {
       console.error('Failed to update table:', err);
       showQRToast(err?.message || 'Failed to update table.', 'error');
       return false;
     }
-  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockTable]);
+  }, [user, tables, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockTable]);
+
+  const handleDeleteTable = useCallback(async (tableId: string): Promise<boolean> => {
+    const target = tables.find(t => t.id === tableId);
+    if (!target) {
+      showQRToast('Table not found.', 'error');
+      return false;
+    }
+    if (tables.length <= 1) {
+      showQRToast('At least one table must remain on the floor plan.', 'error');
+      return false;
+    }
+    const hasActiveOrder = activeOrders.some(
+      o => o.tableId === tableId && !['COMPLETED', 'CANCELLED', 'PAID'].includes(String(o.status))
+    );
+    if (hasActiveOrder) {
+      showQRToast(`Cannot delete Table ${target.number} while an active order is open on it.`, 'error');
+      return false;
+    }
+    const hasActiveReservation = reservations.some(
+      r => r.tableId === tableId && ![ReservationStatus.COMPLETED, ReservationStatus.CANCELLED, ReservationStatus.NO_SHOW].includes(r.status)
+    );
+    if (hasActiveReservation) {
+      showQRToast(`Cannot delete Table ${target.number} while an active reservation is assigned to it.`, 'error');
+      return false;
+    }
+    if (mock.isMockModeActive) {
+      const ok = mock.deleteMockTable(tableId);
+      if (ok) showQRToast(`Deleted Table ${target.number} (mock).`, 'success');
+      return ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to delete floor tables.', 'error');
+      return false;
+    }
+    try {
+      await firestore.tables.softDelete(user.organizationId, tableId, user.uid || 'SYSTEM');
+      logAction('TABLE_DELETED', 'Table', tableId, ActionOutcome.SUCCESS, `Deleted Station ${target.number}.`);
+      showQRToast(`Deleted Table ${target.number}.`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to delete table:', err);
+      showQRToast(err?.message || 'Failed to delete table.', 'error');
+      return false;
+    }
+  }, [user, tables, activeOrders, reservations, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.deleteMockTable]);
 
   const handleCreateIngredient = useCallback(async (ing: Partial<Ingredient>): Promise<boolean> => {
     if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
@@ -2936,6 +3069,172 @@ const App = () => {
       return false;
     }
   }, [user, categories, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockRecord]);
+
+  const handleSaveCategory = useCallback(async (payload: { id?: string; name: string; description?: string; sortOrder?: number; icon?: string }): Promise<boolean> => {
+    const trimmedName = String(payload.name || '').trim();
+    if (!trimmedName) {
+      showQRToast('Category name is required.', 'error');
+      return false;
+    }
+    const sortOrder = Number.isFinite(Number(payload.sortOrder)) ? Math.round(Math.max(0, Number(payload.sortOrder))) : categories.length + 1;
+    const icon = String(payload.icon || 'fa-utensils').trim() || 'fa-utensils';
+    const description = String(payload.description || '').trim();
+    if (mock.isMockModeActive) {
+      const res = mock.saveMockCategory({ id: payload.id, name: trimmedName, description, sortOrder, icon });
+      if (res.ok) showQRToast(`${payload.id ? 'Updated' : 'Created'} category "${trimmedName}" (mock).`, 'success');
+      else showQRToast(res.error || 'Failed to save category.', 'error');
+      return res.ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to manage menu categories.', 'error');
+      return false;
+    }
+    try {
+      if (payload.id) {
+        await firestore.categories.update(user.organizationId, payload.id, {
+          name: trimmedName,
+          description,
+          sortOrder,
+          icon,
+          status: 'ACTIVE',
+        }, user.uid || 'SYSTEM');
+        logAction('CATEGORY_UPDATED', 'Category', payload.id, ActionOutcome.SUCCESS, `Updated category: ${trimmedName}`);
+        showQRToast(`Updated category "${trimmedName}".`, 'success');
+      } else {
+        const catId = `cat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await firestore.categories.set(user.organizationId, catId, {
+          name: trimmedName,
+          description,
+          sortOrder,
+          icon,
+          status: 'ACTIVE',
+        }, user.uid || 'SYSTEM');
+        logAction('CATEGORY_CREATED', 'Category', catId, ActionOutcome.SUCCESS, `Created category: ${trimmedName}`);
+        showQRToast(`Created category "${trimmedName}".`, 'success');
+      }
+      return true;
+    } catch (err: any) {
+      console.error('Failed to save category:', err);
+      showQRToast(err?.message || 'Failed to save category.', 'error');
+      return false;
+    }
+  }, [user, categories.length, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.saveMockCategory]);
+
+  const handleDeleteCategory = useCallback(async (id: string): Promise<boolean> => {
+    if (categories.length <= 1) {
+      showQRToast('At least one category must remain in the catalogue.', 'error');
+      return false;
+    }
+    if (mock.isMockModeActive) {
+      const res = mock.deleteMockCategory(id);
+      if (res.ok) showQRToast('Category removed (mock).', 'success');
+      else showQRToast(res.error || 'Failed to delete category.', 'error');
+      return res.ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to delete menu categories.', 'error');
+      return false;
+    }
+    const target = categories.find(c => c.id === id);
+    try {
+      await firestore.categories.softDelete(user.organizationId, id, user.uid || 'SYSTEM');
+      logAction('CATEGORY_DELETED', 'Category', id, ActionOutcome.SUCCESS, `Deleted category: ${target?.name || id}`);
+      showQRToast(`Deleted category "${target?.name || 'Category'}".`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to delete category:', err);
+      showQRToast(err?.message || 'Failed to delete category.', 'error');
+      return false;
+    }
+  }, [user, categories, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.deleteMockCategory]);
+
+  const handleCreateMenuItem = useCallback(async (payload: {
+    name: string;
+    description?: string;
+    categoryId: string;
+    price: number;
+    image?: string;
+    available: boolean;
+    visible_to_guest: boolean;
+  }): Promise<boolean> => {
+    const trimmedName = String(payload.name || '').trim();
+    if (!trimmedName) {
+      showQRToast('Menu item name is required.', 'error');
+      return false;
+    }
+    const parsedPrice = Number(payload.price);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      showQRToast('Price must be a valid non-negative number.', 'error');
+      return false;
+    }
+    const roundedPrice = Math.round(parsedPrice * 100) / 100;
+    const validCategoryId =
+      payload.categoryId && categories.some(c => c.id === payload.categoryId)
+        ? payload.categoryId
+        : (categories[0]?.id || 'cat_1');
+    if (mock.isMockModeActive) {
+      const res = mock.addMockRecord({
+        name: trimmedName,
+        description: String(payload.description || '').trim(),
+        categoryId: validCategoryId,
+        price: roundedPrice,
+        image: String(payload.image || '').trim(),
+        status: payload.available ? MenuItemStatus.AVAILABLE : MenuItemStatus.UNAVAILABLE,
+        available: payload.available,
+        visible_to_guest: Boolean(payload.visible_to_guest),
+      });
+      if (res.ok) showQRToast(`Created "${trimmedName}" (mock).`, 'success');
+      else showQRToast(res.error || 'Failed to create menu item.', 'error');
+      return res.ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to create menu items.', 'error');
+      return false;
+    }
+    const itemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      await firestore.menuItems.set(user.organizationId, itemId, {
+        categoryId: validCategoryId,
+        name: trimmedName,
+        description: String(payload.description || '').trim(),
+        price: roundedPrice,
+        imageUrl: String(payload.image || '').trim(),
+        status: payload.available ? 'AVAILABLE' : 'UNAVAILABLE',
+        options: [],
+        visible_to_guest: Boolean(payload.visible_to_guest),
+      }, user.uid || 'SYSTEM');
+      logAction('MENU_ITEM_CREATED', 'MenuItem', itemId, ActionOutcome.SUCCESS, `Created menu item: ${trimmedName}`);
+      showQRToast(`Added "${trimmedName}" to catalogue.`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to create menu item:', err);
+      showQRToast(err?.message || 'Failed to create menu item.', 'error');
+      return false;
+    }
+  }, [user, categories, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.addMockRecord]);
+
+  const handleDeleteMenuItem = useCallback(async (id: string): Promise<boolean> => {
+    const target = menu.find(m => m.id === id);
+    if (mock.isMockModeActive) {
+      const ok = mock.deleteMockRecord(id);
+      if (ok) showQRToast(`Deleted "${target?.name || 'item'}" (mock).`, 'success');
+      return ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to delete menu items.', 'error');
+      return false;
+    }
+    try {
+      await firestore.menuItems.softDelete(user.organizationId, id, user.uid || 'SYSTEM');
+      logAction('MENU_ITEM_DELETED', 'MenuItem', id, ActionOutcome.SUCCESS, `Deleted menu item: ${target?.name || id}`);
+      showQRToast(`Deleted "${target?.name || 'item'}".`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to delete menu item:', err);
+      showQRToast(err?.message || 'Failed to delete menu item.', 'error');
+      return false;
+    }
+  }, [user, menu, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.deleteMockRecord]);
 
   const handleToggleAvailability = useCallback(async (id: string) => {
     if (mock.isMockModeActive) {
@@ -4252,9 +4551,15 @@ const App = () => {
                     onDeleteTask={handleDeleteTask}
                     onUpdateRole={handleUpdateRole}
                     onDeleteRole={handleDeleteRole}
+                    onCreateTable={handleCreateTable}
                     onUpdateTable={handleUpdateTable}
+                    onDeleteTable={handleDeleteTable}
+                    onSaveCategory={handleSaveCategory}
+                    onDeleteCategory={handleDeleteCategory}
                     onAddMenuItems={handleAddMenuItems}
+                    onCreateMenuItem={handleCreateMenuItem}
                     onUpdateMenuItem={handleUpdateMenuItem}
+                    onDeleteMenuItem={handleDeleteMenuItem}
                     onToggleAvailability={handleToggleAvailability}
                     onToggleGuestVisibility={handleToggleGuestVisibility}
                     onUpdateStaffStatus={handleUpdateStaffStatus}
