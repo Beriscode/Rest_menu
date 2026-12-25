@@ -66,7 +66,10 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ isOpen, onClose,
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.setAttribute('playsinline', 'true');
-        videoRef.current.play();
+        videoRef.current.play().catch((playErr) => {
+          console.warn("Video autoplay rejected", playErr);
+          setCameraError("Camera preview blocked by browser. Tap Retry or upload a QR image.");
+        });
         setHasCamera(true);
         setIsScanning(true);
         // Start the frame processor
@@ -152,13 +155,20 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ isOpen, onClose,
     if (e.target.files && e.target.files[0]) {
       processQRImageFile(e.target.files[0]);
     }
+    e.target.value = '';
   };
 
   const processQRImageFile = (file: File) => {
     setScanError(null);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setScanError("Failed to read the selected image file. Please try another image.");
+    };
     reader.onload = (event) => {
       const img = new Image();
+      img.onerror = () => {
+        setScanError("Unsupported or corrupted image file. Please upload a valid PNG or JPG QR code.");
+      };
       img.onload = () => {
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
@@ -172,6 +182,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ isOpen, onClose,
           
           if (code && code.data) {
             playBeep();
+            stopCamera();
             onScan(code.data);
           } else {
             setScanError("No recognizable restaurant QR code found in this image. Make sure it is sharp and well-lit.");
@@ -204,7 +215,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({ isOpen, onClose,
               Position inside the red scanner box
             </p>
           </div>
-          <button onClick={onClose} className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/60 flex items-center justify-center transition-colors text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-white">
+          <button onClick={onClose} className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/60 flex items-center justify-center transition-colors text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-white cursor-pointer">
             <i className="fas fa-times text-base"></i>
           </button>
         </header>

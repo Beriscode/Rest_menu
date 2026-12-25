@@ -5,15 +5,25 @@ import { FirestoreCollections } from './repository';
 import { SupplierDoc, SupplierPerformanceDoc } from '../types/firestoreSchema';
 
 export class SupplierManagementService {
-  static async calculateSupplierPerformance(organizationId: string, supplierId: string): Promise<SupplierPerformanceDoc> {
-    // 1. Get all POs for this supplier
-    const pos = await firestore.purchaseOrders.executeQuery(organizationId, {});
-    const supplierPos = pos.filter((po: any) => po.supplierId === supplierId && po.status !== 'CANCELLED');
+  static async calculateSupplierPerformance(
+    organizationId: string,
+    supplierId: string,
+    performedBy: string = 'SYSTEM'
+  ): Promise<SupplierPerformanceDoc> {
+    const roundScore = (n: number) => Math.round(Math.max(0, Math.min(100, n)) * 100) / 100;
+
+    // 1. Get all non-cancelled POs for this supplier
+    const pos = await firestore.purchaseOrders.executeQuery(organizationId, {
+      where: [{ field: 'supplierId', operator: '==', value: supplierId }]
+    });
+    const supplierPos = pos.filter((po: any) => po.status !== 'CANCELLED');
     
     // 2. Get all Receipts for this supplier
-    const receipts = await firestore.inventoryReceipts.executeQuery(organizationId, {});
-    const supplierReceipts = receipts.filter((r: any) => r.supplierId === supplierId);
+    const supplierReceipts = await firestore.inventoryReceipts.executeQuery(organizationId, {
+      where: [{ field: 'supplierId', operator: '==', value: supplierId }]
+    });
 
+    let matchedReceipts = 0;
     let onTimeDeliveries = 0;
     let lateDeliveries = 0;
     let totalLeadTimeDays = 0;
@@ -25,36 +35,55 @@ export class SupplierManagementService {
     for (const receipt of supplierReceipts) {
       const po = supplierPos.find((p: any) => p.id === receipt.purchaseOrderId);
       if (po) {
+        matchedReceipts++;
+        const receivedAt = Number(receipt.receivedAt);
+        const expectedDate = Number(po.expectedDeliveryDate);
+        const orderDate = Number(po.orderDate);
+
         // Calculate late vs on-time
-        if (po.expectedDeliveryDate && receipt.receivedAt > po.expectedDeliveryDate) {
+        if (Number.isFinite(expectedDate) && expectedDate > 0 && Number.isFinite(receivedAt) && receivedAt > expectedDate) {
           lateDeliveries++;
         } else {
           onTimeDeliveries++;
         }
 
-        // Calculate lead time in days
-        const leadTimeMs = receipt.receivedAt - po.orderDate;
-        const days = leadTimeMs / (1000 * 60 * 60 * 24);
-        totalLeadTimeDays += days;
-        receiptsWithLeadTime++;
+        // Calculate lead time in days when both timestamps are valid
+        if (Number.isFinite(receivedAt) && Number.isFinite(orderDate) && orderDate > 0 && receivedAt >= orderDate) {
+          const leadTimeMs = receivedAt - orderDate;
+          const days = leadTimeMs / (1000 * 60 * 60 * 24);
+          totalLeadTimeDays += days;
+          receiptsWithLeadTime++;
+        }
 
-        // Calculate variance
-        for (const rLine of receipt.lineItems) {
-            totalReceivedQty += Math.abs(rLine.receivedQuantity);
-            const poLine = po.lineItems.find((pLine: any) => pLine.inventoryItemId === rLine.inventoryItemId);
+        // Calculate variance safely across line items
+        const rLines = Array.isArray(receipt.lineItems) ? receipt.lineItems : [];
+        const pLines = Array.isArray(po.lineItems) ? po.lineItems : [];
+        for (const rLine of rLines) {
+            const recQty = Number(rLine.receivedQuantity);
+            if (Number.isFinite(recQty)) {
+              totalReceivedQty += Math.abs(recQty);
+            }
+            const poLine = pLines.find((pLine: any) => pLine.inventoryItemId === rLine.inventoryItemId);
             if (poLine) {
-                totalOrderedQty += Math.abs(poLine.quantity);
+              const ordQty = Number(poLine.quantity);
+              if (Number.isFinite(ordQty)) {
+                totalOrderedQty += Math.abs(ordQty);
+              }
             }
         }
       }
     }
 
-    const averageLeadTime = receiptsWithLeadTime > 0 ? totalLeadTimeDays / receiptsWithLeadTime : 0;
-    const reliabilityScore = supplierReceipts.length > 0 ? (onTimeDeliveries / supplierReceipts.length) * 100 : 100;
-    const varianceRate = totalOrderedQty > 0 ? Math.abs(totalOrderedQty - totalReceivedQty) / totalOrderedQty : 0;
-    const qualityScore = 100 - (varianceRate * 100);
+    const averageLeadTime = receiptsWithLeadTime > 0
+      ? Math.round((totalLeadTimeDays / receiptsWithLeadTime) * 100) / 100
+      : 0;
+    const reliabilityScore = matchedReceipts > 0 ? roundScore((onTimeDeliveries / matchedReceipts) * 100) : 100;
+    const varianceRate = totalOrderedQty > 0
+      ? Math.round((Math.abs(totalOrderedQty - totalReceivedQty) / totalOrderedQty) * 10000) / 10000
+      : 0;
+    const qualityScore = roundScore(100 - (varianceRate * 100));
 
-    const overallScore = (reliabilityScore * 0.6) + (qualityScore * 0.4);
+    const overallScore = roundScore((reliabilityScore * 0.6) + (qualityScore * 0.4));
 
     const perfData: Partial<SupplierPerformanceDoc> = {
       supplierId,
@@ -73,15 +102,17 @@ export class SupplierManagementService {
     };
 
     // Save or update to performance collection
-    const existingList = await firestore.supplierPerformance.executeQuery(organizationId, {});
-    const existing = existingList.find((s: any) => s.supplierId === supplierId);
+    const existingList = await firestore.supplierPerformance.executeQuery(organizationId, {
+      where: [{ field: 'supplierId', operator: '==', value: supplierId }]
+    });
+    const existing = existingList[0];
 
     if (existing) {
-      await firestore.supplierPerformance.update(organizationId, existing.id, perfData, 'SYSTEM');
+      await firestore.supplierPerformance.update(organizationId, existing.id, perfData, performedBy);
       return { ...existing, ...perfData } as SupplierPerformanceDoc;
     } else {
-      const newId = await firestore.supplierPerformance.create(organizationId, perfData as Omit<SupplierPerformanceDoc, 'id'>, 'SYSTEM');
-      return { id: newId, ...perfData } as SupplierPerformanceDoc;
+      const createdDoc = await firestore.supplierPerformance.create(organizationId, perfData as Omit<SupplierPerformanceDoc, 'id'>, performedBy);
+      return createdDoc;
     }
   }
 }

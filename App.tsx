@@ -46,6 +46,8 @@ import {
   RESTAURANT_NAME
 } from './constants';
 import { useAuth } from './contexts/AuthContext';
+import { useMockTenant } from './contexts/MockTenantContext';
+import { MockTenantSwitcher } from './components/MockTenantSwitcher';
 import { useRole } from './hooks/useRole';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
@@ -223,7 +225,11 @@ const saveGuestSessionOrders = (uid: string | undefined | null, orders: Order[])
 };
 
 const App = () => {
-  const { user, updateUser: setUser, loading: isAuthLoading, authError, guestNotice, clearGuestNotice, retryInit, bootstrapSystemAdmin, logout: authLogout } = useAuth();
+  const mock = useMockTenant();
+  const { user: authUser, updateUser: setUser, loading: rawAuthLoading, authError: rawAuthError, guestNotice, clearGuestNotice, retryInit, bootstrapSystemAdmin, logout: authLogout } = useAuth();
+  const user = mock.isMockModeActive ? mock.mockUser : authUser;
+  const isAuthLoading = mock.isMockModeActive ? false : rawAuthLoading;
+  const authError = mock.isMockModeActive ? null : rawAuthError;
   
   const pendingDeepLinkRef = useRef<{ item: string | null; table: string | null; category: string | null }>(
     (() => {
@@ -330,6 +336,11 @@ const App = () => {
     };
     setAuditLogs(prev => [newLog, ...prev].slice(0, 200));
 
+    if (mock.isMockModeActive) {
+      mock.addMockAuditLog(action, entityType, entityId, notes);
+      return;
+    }
+
     if (user?.organizationId && user?.uid && user.role !== 'guest' && auth?.currentUser && !auditWriteBlockedRef.current) {
       firestore.auditLogs.create(
         user.organizationId,
@@ -354,7 +365,7 @@ const App = () => {
         console.warn('[Audit] Firestore audit log write skipped:', err?.message || err);
       });
     }
-  }, [user]);
+  }, [user, mock.isMockModeActive, mock.addMockAuditLog]);
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     try { return localStorage.getItem(PREFS_SIDEBAR_KEY) === 'true'; }
@@ -375,14 +386,16 @@ const App = () => {
     return () => clearTimeout(timer);
   }, [systemConfig]);
 
-  // Persistence Effects
+  // Persistence Effects (skipped during Mock Test Mode to avoid tenant cross-talk in localStorage)
   useEffect(() => {
+    if (mock.isMockModeActive) return;
     try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart)); } catch (e) {}
-  }, [cart]);
+  }, [cart, mock.isMockModeActive]);
 
   useEffect(() => {
+    if (mock.isMockModeActive) return;
     try { localStorage.setItem(PREFS_VIEW_KEY, activeView); } catch (e) {}
-  }, [activeView]);
+  }, [activeView, mock.isMockModeActive]);
 
   useEffect(() => {
     try { localStorage.setItem(PREFS_SIDEBAR_KEY, String(isSidebarCollapsed)); } catch (e) {}
@@ -432,7 +445,49 @@ const App = () => {
     }
   }, [user]);
 
+  // Dedicated sync effect for Mock Multi-Tenant Mode (zero Firestore listeners)
   useEffect(() => {
+    if (!mock.isMockModeActive) return;
+    setMenu(mock.records);
+    setMenuError(null);
+    setMenuLoading(false);
+    setCategories(mock.categories);
+    setCategoriesError(null);
+    setCategoriesLoading(false);
+    setTables(mock.tables);
+    setTablesError(null);
+    setTablesLoading(false);
+    setIngredients(mock.ingredients);
+    setInventoryError(null);
+    setInventoryLoading(false);
+    setActiveOrders(mock.orders);
+    setHistoricalOrders([]);
+    setOrdersError(null);
+    setOrdersLoading(false);
+    setStaffList(mock.users);
+    setStaffError(null);
+    setStaffLoading(false);
+    setAuditLogs(mock.auditLogs);
+    setTasks(mock.tasks);
+    setRoleDefinitions(DEFAULT_ROLES);
+    setShifts([]);
+    setOrgProfile(mock.mockOrgProfile);
+    setSubscriptionRecords([]);
+  }, [
+    mock.isMockModeActive,
+    mock.records,
+    mock.categories,
+    mock.tables,
+    mock.ingredients,
+    mock.orders,
+    mock.users,
+    mock.auditLogs,
+    mock.tasks,
+    mock.mockOrgProfile,
+  ]);
+
+  useEffect(() => {
+    if (mock.isMockModeActive) return;
     if (!user || !user.uid || !user.organizationId) {
       setCategories([]);
       setCategoriesError('Organization not assigned');
@@ -1131,7 +1186,7 @@ const App = () => {
       unsubscribeOrgProfile();
       unsubscribeSubscriptions();
     };
-  }, [user?.organizationId, user?.uid, user?.role]);
+  }, [user?.organizationId, user?.uid, user?.role, mock.isMockModeActive]);
 
   const cleanDeepLinkUrlIfResolved = useCallback(() => {
     try {
@@ -1150,10 +1205,33 @@ const App = () => {
     cleanDeepLinkUrlIfResolved();
   }, [cleanDeepLinkUrlIfResolved]);
 
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [qrNotification, setQrNotification] = useState<{ message: string, type: 'success' | 'info' | 'error' } | null>(null);
+  const qrToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showQRToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
+    setQrNotification({ message, type });
+    if (qrToastTimerRef.current) {
+      clearTimeout(qrToastTimerRef.current);
+    }
+    qrToastTimerRef.current = setTimeout(() => {
+      setQrNotification(null);
+      qrToastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (qrToastTimerRef.current) {
+        clearTimeout(qrToastTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     try {
       const itemParam = pendingDeepLinkRef.current.item;
-      if (itemParam && menu && menu.length > 0) {
+      if (itemParam && !menuLoading) {
         const matchedItem = menu.find(i => 
           i.id.toLowerCase() === itemParam.toLowerCase() ||
           i.name.toLowerCase() === itemParam.toLowerCase() ||
@@ -1163,18 +1241,20 @@ const App = () => {
         pendingDeepLinkRef.current.item = null;
         if (matchedItem) {
           setPendingSelectionItem(matchedItem);
+        } else {
+          showQRToast('The scanned menu item is unavailable or no longer exists.', 'error');
         }
         cleanDeepLinkUrlIfResolved();
       }
     } catch (e) {
       console.error("[IRSW] Item deep link error:", e);
     }
-  }, [menu, cleanDeepLinkUrlIfResolved]);
+  }, [menu, menuLoading, cleanDeepLinkUrlIfResolved, showQRToast]);
 
   useEffect(() => {
     try {
       const tableParam = pendingDeepLinkRef.current.table;
-      if (tableParam && tables && tables.length > 0) {
+      if (tableParam && !tablesLoading) {
         const normalizedParam = tableParam.toLowerCase().replace(/[^a-z0-9]/g, '');
         const numericParam = normalizedParam.replace(/^t/, '').replace(/^0+/, '');
         const matchedTable = tables.find(t =>
@@ -1187,13 +1267,15 @@ const App = () => {
         if (matchedTable) {
           setSelectedTableId(matchedTable.id);
           logAction('TABLE_SAMPLED', 'Table', matchedTable.id, ActionOutcome.SUCCESS, `Guest paired to Station ${matchedTable.number} via QR code scan.`);
+        } else {
+          showQRToast('The scanned table code could not be found. Please ask staff for assistance.', 'error');
         }
         cleanDeepLinkUrlIfResolved();
       }
     } catch (e) {
       console.error("[IRSW] Table deep link error:", e);
     }
-  }, [tables, logAction, cleanDeepLinkUrlIfResolved]);
+  }, [tables, tablesLoading, logAction, cleanDeepLinkUrlIfResolved, showQRToast]);
   
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
@@ -1206,16 +1288,35 @@ const App = () => {
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isTerminating, setIsTerminating] = useState(false);
   const [isMapTestOpen, setIsMapTestOpen] = useState(false);
-  
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
-  const [qrNotification, setQrNotification] = useState<{ message: string, type: 'success' | 'info' | 'error' } | null>(null);
 
-  const showQRToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
-    setQrNotification({ message, type });
-    setTimeout(() => {
-      setQrNotification(null);
-    }, 4500);
-  }, []);
+  // Strict state reset whenever switching mock tenant, role, tier, or exiting mock mode
+  const prevResetCounterRef = useRef(mock.resetCounter);
+  useEffect(() => {
+    if (prevResetCounterRef.current === mock.resetCounter) return;
+    prevResetCounterRef.current = mock.resetCounter;
+    setCart([]);
+    setSelectedTableId(null);
+    setPendingSelectionItem(null);
+    setLastConfirmedOrder(null);
+    setChapaTargetOrder(null);
+    setSecurityError(null);
+    setDeepLinkCategoryParam(null);
+    setIsTableModalOpen(false);
+    setIsAssistantOpen(false);
+    setIsHistoryModalOpen(false);
+    setIsScannerOpen(false);
+    setIsShiftModalOpen(false);
+    setIsClearCartModalOpen(false);
+    if (mock.isMockModeActive && mock.mockUser) {
+      setActiveView((curr) => {
+        if (mock.mockUser?.role === 'viewer') return 'CUSTOMER';
+        if (curr === 'LANDING' || curr === 'PROFILE') return getDefaultViewForRole(mock.mockUser?.role);
+        return curr;
+      });
+    } else {
+      setActiveView('LANDING');
+    }
+  }, [mock.resetCounter, mock.isMockModeActive, mock.mockUser]);
 
   const handleQRScan = useCallback((scannedText: string) => {
     setIsScannerOpen(false);
@@ -1227,6 +1328,11 @@ const App = () => {
         url = new URL(`https://dummy.com/?${scannedText.includes('=') ? scannedText : 'table=' + scannedText}`);
       }
       const params = new URLSearchParams(url.search);
+      const scannedOrgParam = params.get('org');
+      if (scannedOrgParam && user?.organizationId && scannedOrgParam.trim() !== user.organizationId) {
+        showQRToast('This QR code belongs to a different restaurant organization.', 'error');
+        return;
+      }
       const itemParam = params.get('item');
       const tableParam = params.get('table');
       const categoryParam = params.get('category');
@@ -1298,7 +1404,7 @@ const App = () => {
     } catch (e: any) {
       showQRToast(`Could not decode scanned text`, 'error');
     }
-  }, [tables, menu, logAction, showQRToast]);
+  }, [tables, menu, user?.organizationId, logAction, showQRToast]);
 
   const guestActiveOrders = useMemo(() => {
     if (!user || user.role !== 'guest') return [];
@@ -1447,6 +1553,11 @@ const App = () => {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    if (mock.isMockModeActive) {
+      clearSessionState();
+      mock.exitMockMode();
+      return;
+    }
     setIsTerminating(true);
     try {
       if (auth?.currentUser) {
@@ -1460,9 +1571,14 @@ const App = () => {
       clearSessionState();
       setIsTerminating(false);
     }
-  }, [user, logAction, authLogout, clearSessionState]);
+  }, [user, logAction, authLogout, clearSessionState, mock.isMockModeActive, mock.exitMockMode]);
 
   const handleResetSession = useCallback(async () => {
+    if (mock.isMockModeActive) {
+      clearSessionState();
+      mock.exitMockMode();
+      return;
+    }
     setIsTerminating(true);
     try {
       if (user?.role === 'guest' && guestActiveOrders.length > 0) {
@@ -1478,7 +1594,7 @@ const App = () => {
       clearSessionState();
       setIsTerminating(false);
     }
-  }, [user, guestActiveOrders, logAction, authLogout, clearSessionState]);
+  }, [user, guestActiveOrders, logAction, authLogout, clearSessionState, mock.isMockModeActive, mock.exitMockMode]);
 
   const handleUnauthorizedRoute = useCallback(() => {
     if (!user || user.role === 'guest') {
@@ -1537,10 +1653,25 @@ const App = () => {
       } else if (user.role === 'guest') {
         setActiveView('CUSTOMER');
       } else {
-        let savedView = 'LANDING';
-        try { savedView = localStorage.getItem(PREFS_VIEW_KEY) || 'LANDING'; } catch(e) {}
-        if (!savedView || savedView === 'LANDING' || savedView === 'CUSTOMER' || !canAccessView(savedView, user)) {
-          setActiveView(getDefaultViewForRole(user.role));
+        const hasPendingDeepLink = Boolean(
+          pendingDeepLinkRef.current.item ||
+          pendingDeepLinkRef.current.table ||
+          pendingDeepLinkRef.current.category
+        );
+        if (hasPendingDeepLink) {
+          if (canAccessView('CUSTOMER', user)) {
+            setActiveView('CUSTOMER');
+          } else if (canAccessView('POS', user)) {
+            setActiveView('POS');
+          } else {
+            setActiveView(getDefaultViewForRole(user.role));
+          }
+        } else {
+          let savedView = 'LANDING';
+          try { savedView = localStorage.getItem(PREFS_VIEW_KEY) || 'LANDING'; } catch(e) {}
+          if (!savedView || savedView === 'LANDING' || savedView === 'CUSTOMER' || !canAccessView(savedView, user)) {
+            setActiveView(getDefaultViewForRole(user.role));
+          }
         }
       }
       logAction('SESSION_ESTABLISHED', 'User', user.staffCode || user.sessionId || 'N/A', ActionOutcome.SUCCESS);
@@ -1942,40 +2073,66 @@ const App = () => {
     }
   }, [user, hasPermission, handleCashierConfirmPayment, logAction, showQRToast]);
 
-  const handleUpdateTable = useCallback(async (updatedTable: Table) => {
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR)) {
+  const handleUpdateTable = useCallback(async (updatedTable: Table): Promise<boolean> => {
+    if (mock.isMockModeActive) {
+      return mock.updateMockTable(updatedTable);
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
       showQRToast('Insufficient permissions to modify floor tables.', 'error');
-      return;
+      return false;
+    }
+    const x = Number(updatedTable.x);
+    const y = Number(updatedTable.y);
+    const capacity = Math.round(Number(updatedTable.capacity));
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      showQRToast('Invalid table coordinates.', 'error');
+      return false;
+    }
+    if (!Number.isFinite(capacity) || capacity <= 0) {
+      showQRToast('Table capacity must be a positive whole number.', 'error');
+      return false;
+    }
+    if (!Object.values(TableStatus).includes(updatedTable.status)) {
+      showQRToast('Invalid table status selected.', 'error');
+      return false;
     }
     try {
       await firestore.tables.update(user.organizationId, updatedTable.id, {
-        name: `Table ${updatedTable.number}`,
-        positionX: Math.round(updatedTable.x),
-        positionY: Math.round(updatedTable.y),
-        capacity: updatedTable.capacity,
+        name: `Table ${String(updatedTable.number || '').trim()}`,
+        positionX: Math.round(Math.max(0, Math.min(100, x))),
+        positionY: Math.round(Math.max(0, Math.min(100, y))),
+        capacity,
         status: updatedTable.status as any,
         shape: updatedTable.shape as any
       }, user.uid || 'SYSTEM');
       logAction('TABLE_UPDATED', 'Table', updatedTable.id, ActionOutcome.SUCCESS, `Station ${updatedTable.number} reconfigured.`);
+      return true;
     } catch (err: any) {
       console.error('Failed to update table:', err);
+      showQRToast(err?.message || 'Failed to update table.', 'error');
+      return false;
     }
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockTable]);
 
-  const handleCreateIngredient = useCallback(async (ing: Partial<Ingredient>) => {
+  const handleCreateIngredient = useCallback(async (ing: Partial<Ingredient>): Promise<boolean> => {
     if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
       showQRToast('Insufficient permissions to create inventory items.', 'error');
-      return;
+      return false;
     }
     try {
       if (!ing.unit) throw new Error("Unit of measure is required for inventory.");
+      const rawStock = Number(ing.stock ?? 0);
+      if (!Number.isFinite(rawStock) || rawStock < 0) {
+        throw new Error("Stock level must be a finite non-negative number.");
+      }
+      const roundedStock = Math.round(rawStock * 10000) / 10000;
       const payload = {
-        name: ing.name || 'New Ingredient',
+        name: (ing.name || 'New Ingredient').trim(),
         description: '',
         unitOfMeasure: ing.unit,
-        currentStock: ing.stock || 0,
+        currentStock: roundedStock,
         minimumStockLevel: 10,
-        status: (ing.stock || 0) <= 0 ? 'OUT_OF_STOCK' : (ing.stock || 0) < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
+        status: roundedStock <= 0 ? 'OUT_OF_STOCK' : roundedStock < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
         costPerUnit: 0
       };
       if (ing.id) {
@@ -1983,37 +2140,53 @@ const App = () => {
       } else {
         await firestore.inventory.create(user.organizationId, payload, user.uid || 'SYSTEM');
       }
-      logAction('INVENTORY_CREATED', 'InventoryItem', ing.id || 'NEW', ActionOutcome.SUCCESS, `Added ${ing.name} to inventory.`);
-    } catch (err) {
+      logAction('INVENTORY_CREATED', 'InventoryItem', ing.id || 'NEW', ActionOutcome.SUCCESS, `Added ${payload.name} to inventory.`);
+      showQRToast(`Added ${payload.name} to inventory.`, 'success');
+      return true;
+    } catch (err: any) {
       console.error('Failed to create ingredient:', err);
+      showQRToast(err?.message || 'Failed to create inventory item.', 'error');
+      return false;
     }
   }, [user, logAction, showQRToast]);
 
-  const handleUpdateIngredient = useCallback(async (id: string, updates: Partial<Ingredient>) => {
-    if (!user?.organizationId || !hasPermission(Permission.VIEW_INVENTORY)) {
+  const handleUpdateIngredient = useCallback(async (id: string, updates: Partial<Ingredient>): Promise<boolean> => {
+    const canManageInventory = ['owner', 'manager', 'system_admin'].includes(user?.role || '');
+    const canAdjustStockOnly = ['supervisor', 'cashier'].includes(user?.role || '');
+    if (!user?.organizationId || (!canManageInventory && !canAdjustStockOnly)) {
       showQRToast('Insufficient permissions to update inventory.', 'error');
-      return;
+      return false;
     }
     try {
       const existingIngredient = ingredients.find(i => i.id === id);
-      if (!existingIngredient) return;
+      if (!existingIngredient) return false;
 
       const docUpdates: any = {};
       let hasMetadataUpdates = false;
 
-      if (updates.name !== undefined) {
-        docUpdates.name = updates.name;
-        hasMetadataUpdates = true;
-      }
-      if (updates.unit !== undefined) {
-        docUpdates.unitOfMeasure = updates.unit;
-        hasMetadataUpdates = true;
+      if (updates.name !== undefined || updates.unit !== undefined) {
+        if (!canManageInventory) {
+          showQRToast('Only Owner or Manager can edit item name or unit.', 'error');
+          return false;
+        }
+        if (updates.name !== undefined) {
+          docUpdates.name = updates.name.trim();
+          hasMetadataUpdates = true;
+        }
+        if (updates.unit !== undefined) {
+          docUpdates.unitOfMeasure = updates.unit;
+          hasMetadataUpdates = true;
+        }
       }
 
       if (updates.stock !== undefined) {
-        const previousStock = existingIngredient.stock || 0;
-        const requestedStock = updates.stock;
-        const delta = requestedStock - previousStock;
+        const previousStock = Number(existingIngredient.stock ?? 0);
+        const requestedStock = Number(updates.stock);
+        if (!Number.isFinite(requestedStock) || requestedStock < 0) {
+          throw new Error('Stock level must be a finite non-negative number.');
+        }
+        const roundedRequested = Math.round(requestedStock * 10000) / 10000;
+        const delta = Math.round((roundedRequested - previousStock) * 10000) / 10000;
         
         if (delta !== 0) {
           await firestore.inventory.adjustStock(
@@ -2025,29 +2198,39 @@ const App = () => {
           );
         }
         
-        const newStatus = requestedStock <= 0 ? 'OUT_OF_STOCK' : requestedStock < 10 ? 'LOW_STOCK' : 'IN_STOCK';
-        docUpdates.status = newStatus;
-        hasMetadataUpdates = true;
+        // Only owner/manager/system_admin may update non-stock fields like `status` per firestore.rules
+        if (canManageInventory) {
+          const newStatus = roundedRequested <= 0 ? 'OUT_OF_STOCK' : roundedRequested < 10 ? 'LOW_STOCK' : 'IN_STOCK';
+          docUpdates.status = newStatus;
+          hasMetadataUpdates = true;
+        }
       }
 
-      if (hasMetadataUpdates) {
+      if (hasMetadataUpdates && canManageInventory) {
         await firestore.inventory.update(user.organizationId, id, docUpdates, user.uid || 'SYSTEM');
       }
-    } catch (err) {
+      return true;
+    } catch (err: any) {
       console.error('Failed to update ingredient:', err);
+      showQRToast(err?.message || 'Failed to update inventory item.', 'error');
+      return false;
     }
-  }, [user, hasPermission, ingredients, showQRToast]);
+  }, [user, ingredients, showQRToast]);
 
-  const handleDeleteIngredient = useCallback(async (id: string) => {
+  const handleDeleteIngredient = useCallback(async (id: string): Promise<boolean> => {
     if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete inventory items.', 'error');
-      return;
+      return false;
     }
     try {
       await firestore.inventory.softDelete(user.organizationId, id, user.uid || 'SYSTEM');
       logAction('INVENTORY_DELETED', 'InventoryItem', id, ActionOutcome.SUCCESS, 'Removed ingredient.');
-    } catch (err) {
+      showQRToast('Inventory item removed.', 'success');
+      return true;
+    } catch (err: any) {
       console.error('Failed to delete ingredient:', err);
+      showQRToast(err?.message || 'Failed to delete inventory item.', 'error');
+      return false;
     }
   }, [user, logAction, showQRToast]);
 
@@ -2173,61 +2356,160 @@ const App = () => {
     }
   }, [user, logAction, showQRToast]);
 
-  const handleAddMenuItems = useCallback(async (items: Partial<MenuItem>[]) => {
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
+  const handleAddMenuItems = useCallback(async (items: Partial<MenuItem>[]): Promise<boolean> => {
+    if (mock.isMockModeActive) {
+      let addedCount = 0;
+      for (const item of items) {
+        const res = mock.addMockRecord(item);
+        if (!res.ok) {
+          showQRToast(res.error || 'Record limit reached.', 'error');
+          return addedCount > 0;
+        }
+        addedCount++;
+      }
+      showQRToast(`Added ${addedCount} mock record${addedCount === 1 ? '' : 's'}.`, 'success');
+      return true;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
       showQRToast('Insufficient permissions to add menu items.', 'error');
-      return;
+      return false;
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      showQRToast('No menu items provided to save.', 'error');
+      return false;
     }
     try {
-      const newDocs = items.map((item, idx) => ({
-        id: `item_digitized_${Date.now()}_${idx}`,
-        categoryId: item.categoryId || 'cat_1',
-        name: item.name || 'Unknown Item',
-        description: item.description || '',
-        price: item.price || 0,
-        imageUrl: item.image || 'https://picsum.photos/200/200?random=' + Math.floor(Math.random() * 100),
-        status: 'AVAILABLE' as const,
-        options: (item.options || []).map((o, i) => {
-          const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
-          return {
-            id: `opt_${Date.now()}_${i}`,
-            name: o.name,
-            priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
-            isAvailable: true
-          };
-        }),
-        sortOrder: 0,
-        visible_to_guest: true
-      }));
+      const defaultCategoryId = categories[0]?.id || 'cat_1';
+      const newDocs = items.map((item, idx) => {
+        const trimmedName = String(item.name || '').trim();
+        if (!trimmedName) {
+          throw new Error(`Item #${idx + 1} is missing a name.`);
+        }
+        const parsedPrice = Number(item.price);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          throw new Error(`"${trimmedName}" has an invalid price. Price must be 0 or greater.`);
+        }
+        const roundedPrice = Math.round(parsedPrice * 100) / 100;
+        const validCategoryId =
+          item.categoryId && categories.some(c => c.id === item.categoryId)
+            ? item.categoryId
+            : defaultCategoryId;
+        return {
+          id: `item_digitized_${Date.now()}_${idx}`,
+          categoryId: validCategoryId,
+          name: trimmedName,
+          description: String(item.description || '').trim(),
+          price: roundedPrice,
+          imageUrl: item.image || '',
+          status: 'AVAILABLE' as const,
+          options: (item.options || []).map((o, i) => {
+            const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
+            const safeMod = Number.isFinite(rawMod) ? Math.round(rawMod * 100) / 100 : 0;
+            return {
+              id: `opt_${Date.now()}_${i}`,
+              name: String(o.name || 'Option').trim(),
+              priceModifier: safeMod,
+              isAvailable: true
+            };
+          }),
+          sortOrder: 0,
+          visible_to_guest: item.visible_to_guest ?? true
+        };
+      });
       await firestore.menuItems.batchSet(user.organizationId, newDocs as any, user.uid || 'SYSTEM');
       logAction('MENU_DIGITIZED', 'MenuItem', 'MULTIPLE', ActionOutcome.SUCCESS, `Successfully ingested ${items.length} digitized entries.`);
-    } catch (err) {
+      showQRToast(`Added ${items.length} menu item${items.length === 1 ? '' : 's'} to catalogue.`, 'success');
+      return true;
+    } catch (err: any) {
       console.error('Failed to ingest digitized menu:', err);
+      showQRToast(err?.message || 'Failed to add menu items.', 'error');
+      return false;
     }
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, categories, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.addMockRecord]);
+
+  const handleUpdateMenuItem = useCallback(async (updatedItem: MenuItem): Promise<boolean> => {
+    if (mock.isMockModeActive) {
+      const ok = mock.updateMockRecord(updatedItem);
+      if (ok) showQRToast(`Updated "${updatedItem.name}" (mock).`, 'success');
+      return ok;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to edit menu items.', 'error');
+      return false;
+    }
+    const trimmedName = String(updatedItem.name || '').trim();
+    if (!trimmedName) {
+      showQRToast('Menu item name cannot be empty.', 'error');
+      return false;
+    }
+    const parsedPrice = Number(updatedItem.price);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      showQRToast('Price must be a valid non-negative number.', 'error');
+      return false;
+    }
+    const roundedPrice = Math.round(parsedPrice * 100) / 100;
+    const validCategoryId =
+      updatedItem.categoryId && categories.some(c => c.id === updatedItem.categoryId)
+        ? updatedItem.categoryId
+        : (categories[0]?.id || updatedItem.categoryId);
+    try {
+      await firestore.menuItems.update(user.organizationId, updatedItem.id, {
+        name: trimmedName,
+        description: String(updatedItem.description || '').trim(),
+        categoryId: validCategoryId,
+        price: roundedPrice,
+        imageUrl: String(updatedItem.image || '').trim(),
+        status: updatedItem.status === MenuItemStatus.AVAILABLE ? 'AVAILABLE' : 'UNAVAILABLE',
+        visible_to_guest: Boolean(updatedItem.visible_to_guest),
+      }, user.uid || 'SYSTEM');
+      logAction('MENU_ITEM_UPDATED', 'MenuItem', updatedItem.id, ActionOutcome.SUCCESS, `Updated menu item: ${trimmedName}`);
+      showQRToast(`Updated "${trimmedName}".`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to update menu item:', err);
+      showQRToast(err?.message || 'Failed to update menu item.', 'error');
+      return false;
+    }
+  }, [user, categories, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockRecord]);
 
   const handleToggleAvailability = useCallback(async (id: string) => {
-      if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
-        showQRToast('Insufficient permissions to modify menu availability.', 'error');
-        return;
-      }
-      const item = menu.find(m => m.id === id);
-      if (item) {
-          const newStatus = item.status === MenuItemStatus.AVAILABLE ? 'UNAVAILABLE' : 'AVAILABLE';
-          await firestore.menuItems.update(user.organizationId, id, { status: newStatus }, user.uid || 'SYSTEM');
-      }
-  }, [menu, user, hasPermission, showQRToast]);
+    if (mock.isMockModeActive) {
+      mock.toggleMockRecordAvailability(id);
+      return;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to modify menu availability.', 'error');
+      return;
+    }
+    const item = menu.find(m => m.id === id);
+    if (!item) return;
+    try {
+      const newStatus = item.status === MenuItemStatus.AVAILABLE ? 'UNAVAILABLE' : 'AVAILABLE';
+      await firestore.menuItems.update(user.organizationId, id, { status: newStatus }, user.uid || 'SYSTEM');
+    } catch (err: any) {
+      console.error('Failed to toggle availability:', err);
+      showQRToast(err?.message || 'Failed to update item availability.', 'error');
+    }
+  }, [menu, user, hasPermission, showQRToast, mock.isMockModeActive, mock.toggleMockRecordAvailability]);
 
   const handleToggleGuestVisibility = useCallback(async (id: string) => {
-      if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU)) {
-        showQRToast('Insufficient permissions to modify guest visibility.', 'error');
-        return;
-      }
-      const item = menu.find(m => m.id === id);
-      if (item) {
-          await firestore.menuItems.update(user.organizationId, id, { visible_to_guest: !item.visible_to_guest }, user.uid || 'SYSTEM');
-      }
-  }, [menu, user, hasPermission, showQRToast]);
+    if (mock.isMockModeActive) {
+      mock.toggleMockRecordGuestVisibility(id);
+      return;
+    }
+    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Insufficient permissions to modify guest visibility.', 'error');
+      return;
+    }
+    const item = menu.find(m => m.id === id);
+    if (!item) return;
+    try {
+      await firestore.menuItems.update(user.organizationId, id, { visible_to_guest: !item.visible_to_guest }, user.uid || 'SYSTEM');
+    } catch (err: any) {
+      console.error('Failed to toggle guest visibility:', err);
+      showQRToast(err?.message || 'Failed to update guest visibility.', 'error');
+    }
+  }, [menu, user, hasPermission, showQRToast, mock.isMockModeActive, mock.toggleMockRecordGuestVisibility]);
 
   const handleUpdateStaffStatus = useCallback(async (staffId: string, status: UserStatus) => {
     if (!user?.organizationId || !staffId) return;
@@ -3067,6 +3349,8 @@ const App = () => {
           activeShift={activeUserShift}
           onOpenShiftModal={() => setIsShiftModalOpen(true)}
           organizationPlan={orgProfile?.plan || 'PRO'}
+          mockModeActive={mock.isMockModeActive}
+          mockTier={mock.activeTier}
         />
       )}
 
@@ -3415,6 +3699,7 @@ const App = () => {
                     onDeleteRole={handleDeleteRole}
                     onUpdateTable={handleUpdateTable}
                     onAddMenuItems={handleAddMenuItems}
+                    onUpdateMenuItem={handleUpdateMenuItem}
                     onToggleAvailability={handleToggleAvailability}
                     onToggleGuestVisibility={handleToggleGuestVisibility}
                     onUpdateStaffStatus={handleUpdateStaffStatus}
@@ -3431,6 +3716,37 @@ const App = () => {
                     currentUserEmail={user.email}
                     currentUserName={user.name}
                     currentUserPhone={user.phone}
+                    mockMode={
+                      mock.isMockModeActive
+                        ? {
+                            tenantId: mock.activeTenantId,
+                            tenantName: mock.activeTenant.name,
+                            activeTier: mock.activeTier,
+                            activeBranch: mock.activeBranch,
+                            branches: mock.activeTenant.branches,
+                            entitlements: mock.entitlements,
+                            activeUserCount: mock.users.filter((u) => !u.archived).length,
+                            aiSummary: mock.aiSummary,
+                            aiHistory: mock.aiHistory,
+                            onAskAi: mock.askMockAi,
+                            onClearAi: mock.clearAiOutputs,
+                            onSwitchTier: mock.switchTier,
+                            onSwitchBranch: mock.switchBranch,
+                            onAddMockRecord: () => {
+                              const res = mock.addMockRecord();
+                              if (res.ok) showQRToast('Added mock tenant record.', 'success');
+                              else showQRToast(res.error || 'Record limit reached.', 'error');
+                              return res;
+                            },
+                            onInviteMockUser: (name, email, role) => {
+                              const res = mock.inviteMockUser(name, email, role);
+                              if (res.ok) showQRToast(`Invited ${name} (mock).`, 'success');
+                              else showQRToast(res.error || 'User limit reached.', 'error');
+                              return res;
+                            },
+                          }
+                        : undefined
+                    }
                     onBillingActivated={(plan, status) => {
                       setOrgProfile(prev => prev ? { ...prev, plan, status, updatedAt: Date.now() } : {
                         id: user.organizationId || '',
@@ -3559,7 +3875,12 @@ const App = () => {
                          <i className="fas fa-spinner fa-spin text-3xl text-brand-500"></i>
                       </div>
                     }>
-                      <MapOverlayView tables={tables} orders={activeOrders} onUpdateTable={handleUpdateTable} />
+                      <MapOverlayView
+                        tables={tables}
+                        orders={activeOrders}
+                        onUpdateTable={handleUpdateTable}
+                        canManageFloor={hasPermission(Permission.MANAGE_FLOOR) && ['owner', 'manager', 'system_admin'].includes(user.role)}
+                      />
                     </Suspense>
                   ) : (
                     <div className="h-full flex items-center justify-center p-8 text-center">
@@ -3683,6 +4004,9 @@ const App = () => {
           </div>
         </div>
       )}
+
+      {/* Floating Dev/Test Mode Tenant, Role & Subscription Switcher */}
+      <MockTenantSwitcher />
     </div>
   );
 };

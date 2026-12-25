@@ -5,6 +5,7 @@ import './index.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider } from './contexts/AuthContext';
+import { MockTenantProvider } from './contexts/MockTenantContext';
 
 const initApp = () => {
   const rootElement = document.getElementById('root');
@@ -19,7 +20,9 @@ const initApp = () => {
   root.render(
     <ErrorBoundary>
       <AuthProvider>
-        <App />
+        <MockTenantProvider>
+          <App />
+        </MockTenantProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

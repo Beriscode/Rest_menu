@@ -585,6 +585,15 @@ export class InventoryRepository extends BaseRepository<import('../types/firesto
         errors.push(`Unsupported unit of measure: ${data.unitOfMeasure}. Supported units: ${validUnits.join(', ')}.`);
       }
     }
+    if (data.currentStock !== undefined && (!Number.isFinite(data.currentStock) || data.currentStock < 0)) {
+      errors.push('Current stock must be a finite non-negative number.');
+    }
+    if (data.minimumStockLevel !== undefined && (!Number.isFinite(data.minimumStockLevel) || data.minimumStockLevel < 0)) {
+      errors.push('Minimum stock level must be a finite non-negative number.');
+    }
+    if (data.costPerUnit !== undefined && (!Number.isFinite(data.costPerUnit) || data.costPerUnit < 0)) {
+      errors.push('Cost per unit must be a finite non-negative number.');
+    }
     return errors;
   }
 
@@ -625,37 +634,50 @@ export class InventoryRepository extends BaseRepository<import('../types/firesto
     adjustmentReason: string,
     userId: string
   ): Promise<number> {
+    if (!Number.isFinite(amount) || amount === 0) {
+      throw new Error('Adjustment amount must be a finite non-zero number.');
+    }
+
+    const roundQty = (n: number) => Math.round(n * 10000) / 10000;
+    const roundedAmount = roundQty(amount);
+    if (roundedAmount === 0) {
+      throw new Error('Adjustment amount is too small.');
+    }
+
     const docRef = doc(this.db, this.getCollectionPath(organizationId), itemId);
+    const timestamp = Date.now();
     
     return await runTransaction(this.db, async (transaction) => {
       const docSnap = await transaction.get(docRef);
-      if (!docSnap.exists()) {
+      if (!docSnap.exists() || docSnap.data()?.isDeleted) {
         throw new Error('Inventory item not found');
       }
       
       const data = docSnap.data();
-      const previousStock = data.currentStock || 0;
-      const newStock = previousStock + amount;
+      const rawPrev = Number(data.currentStock ?? 0);
+      const previousStock = Number.isFinite(rawPrev) ? rawPrev : 0;
+      const newStock = roundQty(previousStock + roundedAmount);
 
-      if (newStock < 0) {
-        throw new Error(`Insufficient stock for ${data.name}. Current stock: ${previousStock}, Requested deduction: ${Math.abs(amount)}`);
+      if (!Number.isFinite(newStock) || newStock < 0) {
+        throw new Error(`Insufficient stock for ${data.name}. Current stock: ${previousStock}, Requested deduction: ${Math.abs(roundedAmount)}`);
       }
 
       transaction.update(docRef, {
         currentStock: newStock,
-        updatedAt: Date.now(),
+        updatedAt: timestamp,
         updatedBy: userId,
       });
 
-      // Record audit inside the same transaction
+      // Record immutable audit inside the same transaction
       const auditRef = doc(collection(this.db, `${this.getCollectionPath(organizationId)}/${itemId}/stockAdjustments`));
       transaction.set(auditRef, {
+        organizationId,
         previousStock,
         newStock,
-        adjustmentAmount: amount,
+        adjustmentAmount: roundedAmount,
         adjustmentReason,
         adjustedBy: userId,
-        adjustedAt: Date.now()
+        adjustedAt: timestamp
       });
 
       return newStock;
@@ -663,12 +685,12 @@ export class InventoryRepository extends BaseRepository<import('../types/firesto
   }
 
   async increaseStock(organizationId: string, itemId: string, amount: number, reason: string, userId: string): Promise<number> {
-    if (amount <= 0) throw new Error("Amount to increase must be greater than zero");
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Amount to increase must be a finite number greater than zero");
     return this.adjustStock(organizationId, itemId, amount, reason, userId);
   }
 
   async decreaseStock(organizationId: string, itemId: string, amount: number, reason: string, userId: string): Promise<number> {
-    if (amount <= 0) throw new Error("Amount to decrease must be greater than zero");
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Amount to decrease must be a finite number greater than zero");
     return this.adjustStock(organizationId, itemId, -amount, reason, userId);
   }
 }
@@ -755,9 +777,6 @@ export class RecipeRepository extends BaseRepository<import('../types/firestoreS
       throw new Error(`Recipe validation failed:\n${errors.join('\n')}`);
     }
 
-    // Soft delete and archive old version
-    await this.update(organizationId, id, { isActive: false, isDeleted: true, deletedAt: Date.now(), deletedBy: userId }, userId);
-
     const nextVersion = (currentDoc.version || 1) + 1;
     const { id: oldId, createdAt, createdBy, updatedAt, updatedBy, previousVersionId, isDeleted, deletedAt, deletedBy, ...cleanPayload } = newPayload as any;
 
@@ -767,7 +786,9 @@ export class RecipeRepository extends BaseRepository<import('../types/firestoreS
       previousVersionId: currentDoc.id
     };
 
+    // Create new version before archiving the old version so a failed create does not leave the item without an active recipe
     const newRecipe = await super.create(organizationId, createPayload as any, userId);
+    await this.update(organizationId, id, { isActive: false, isDeleted: true, deletedAt: Date.now(), deletedBy: userId }, userId);
     return newRecipe.id;
   }
 
@@ -1010,6 +1031,10 @@ export class InventoryPostingRepository extends BaseRepository<import('../types/
       throw new Error('InventoryPosting must have an orderId.');
     }
     const idToUse = posting.orderId;
+    const existing = await this.getById(organizationId, idToUse);
+    if (existing) {
+      throw new Error(`InventoryPosting for order ${idToUse} already exists.`);
+    }
     // We enforce id === orderId for idempotency and fetch speed
     const newDoc = await this.set(organizationId, idToUse, posting as any, userId);
     return newDoc.id;

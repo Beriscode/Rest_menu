@@ -46,7 +46,13 @@ const NavItem: React.FC<NavItemProps> = ({ item, isActive, isCollapsed, isMobile
     {(!isCollapsed || isMobileOpen) && (
       <div className="flex-1 min-w-0 flex justify-between items-center gap-1.5">
         <span className="text-[13px] leading-none truncate">{item.label}</span>
-        {item.badge ? (
+        {item.proBadge ? (
+          <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0 leading-none ${
+            isActive ? 'bg-[#0a140d] text-amber-300' : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+          }`}>
+            {item.proBadge}
+          </span>
+        ) : item.badge ? (
           <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded tabular-nums shrink-0 leading-none ${
             isActive ? 'bg-[#0a140d] text-[#84cc16]' : 'bg-red-600 text-white'
           }`}>
@@ -85,6 +91,8 @@ interface SidebarProps {
   activeShift?: ShiftRecord | null;
   onOpenShiftModal?: () => void;
   organizationPlan?: string | null;
+  mockModeActive?: boolean;
+  mockTier?: 'basic' | 'pro';
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({ 
@@ -103,7 +111,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onToggleTheme,
   activeShift,
   onOpenShiftModal,
-  organizationPlan
+  organizationPlan,
+  mockModeActive,
+  mockTier
 }) => {
   const userRoleDef = roleDefinitions.find(r => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
@@ -126,13 +136,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         { id: 'ADMIN_FLOOR', label: 'Floor Map', icon: 'fa-layer-group', permission: Permission.VIEW_FLOOR_PLAN, badge: badges?.occupiedTables },
         { id: 'ADMIN_RESERVATIONS', label: 'Reservations', icon: 'fa-calendar-check', permission: Permission.VIEW_RESERVATIONS, badge: badges?.pendingReservations },
         { id: 'ADMIN_TASKS', label: 'Task Board', icon: 'fa-list-check', permission: Permission.VIEW_TASKS, badge: badges?.activeTasks },
-        { id: 'ADMIN_SALES', label: 'Analytics', icon: 'fa-chart-simple', permission: Permission.VIEW_SALES_REPORTS },
+        { id: 'ADMIN_SALES', label: 'Analytics', icon: 'fa-chart-simple', permission: Permission.VIEW_SALES_REPORTS, proBadge: mockModeActive && mockTier === 'basic' ? 'PRO+' : null },
         { id: 'ADMIN_INVENTORY', label: 'Inventory', icon: 'fa-boxes-stacked', permission: Permission.VIEW_INVENTORY, badge: badges?.lowStock },
         { id: 'ADMIN_MENU', label: 'Catalogue', icon: 'fa-book-open', permission: Permission.VIEW_MENU_CATALOGUE },
         { id: 'ADMIN_STAFF', label: 'Personnel', icon: 'fa-users-gear', permission: Permission.MANAGE_PERSONNEL },
         { id: 'ADMIN_APPROVALS', label: 'Approvals', icon: 'fa-user-check', permission: Permission.MANAGE_PERSONNEL, badge: badges?.pendingStaff },
-        { id: 'ADMIN_ROLES', label: 'Authority', icon: 'fa-user-lock', permission: Permission.MANAGE_ROLES },
-        { id: 'ADMIN_AUDIT', label: 'Audit Trail', icon: 'fa-fingerprint', permission: Permission.VIEW_AUDIT_TRAIL },
+        { id: 'ADMIN_ROLES', label: 'Authority', icon: 'fa-user-lock', permission: Permission.MANAGE_ROLES, proBadge: mockModeActive && mockTier === 'basic' ? 'PRO' : null },
+        { id: 'ADMIN_AUDIT', label: 'Audit Trail', icon: 'fa-fingerprint', permission: Permission.VIEW_AUDIT_TRAIL, proBadge: mockModeActive && mockTier === 'basic' ? 'PRO' : null },
         { id: 'ADMIN_BILLING', label: 'Billing', icon: 'fa-credit-card', permission: Permission.MANAGE_BILLING, ownerOnly: true },
       ]
     }

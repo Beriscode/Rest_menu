@@ -21,6 +21,7 @@ import {
   mapUserStatusToEmploymentStatus,
   mergeUniqueOptions,
 } from '../shared/personnelConstants';
+import { LimitReachedBanner } from './SubscriptionGateViews';
 
 interface PersonnelDirectoryPanelProps {
   staffDirectory: UserProfile[];
@@ -39,6 +40,15 @@ interface PersonnelDirectoryPanelProps {
     customPositions: string[];
     branches: string[];
   }) => Promise<void>;
+  mockUserLimit?: {
+    current: number;
+    max: number;
+    isAtLimit: boolean;
+    tenantName: string;
+    allowMultiBranch: boolean;
+    onInviteMockUser: (name: string, email: string, role: Role) => { ok: boolean; error?: string };
+    onUpgradeToPro: () => void;
+  };
 }
 
 export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = ({
@@ -54,6 +64,7 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
   onUpdateStaffRole,
   onArchiveStaffProfile,
   onSavePersonnelSettings,
+  mockUserLimit,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
@@ -70,6 +81,10 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
 
   const [updatingStaffId, setUpdatingStaffId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isMockInviteOpen, setIsMockInviteOpen] = useState(false);
+  const [mockInviteName, setMockInviteName] = useState('');
+  const [mockInviteEmail, setMockInviteEmail] = useState('');
+  const [mockInviteRole, setMockInviteRole] = useState<Role>('viewer');
 
   const canManagePersonnel =
     currentUserRole === 'owner' || currentUserRole === 'system_admin';
@@ -288,14 +303,106 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
             {canManagePersonnel && (
               <Button
                 type="button"
-                onClick={handleOpenCreate}
-                className="px-5 py-2.5 rounded-xl font-bold uppercase text-xs tracking-wider shadow-glow"
+                disabled={Boolean(mockUserLimit?.isAtLimit)}
+                title={
+                  mockUserLimit?.isAtLimit
+                    ? `Basic limit reached (${mockUserLimit.current}/${mockUserLimit.max} users). Upgrade to Pro.`
+                    : undefined
+                }
+                onClick={() => {
+                  if (mockUserLimit) {
+                    if (mockUserLimit.isAtLimit) return;
+                    setBanner(null);
+                    setIsMockInviteOpen((v) => !v);
+                    return;
+                  }
+                  handleOpenCreate();
+                }}
+                className="px-5 py-2.5 rounded-xl font-bold uppercase text-xs tracking-wider shadow-glow disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <i className="fas fa-user-plus mr-2"></i> Register Staff
+                <i className={`fas ${mockUserLimit?.isAtLimit ? 'fa-lock' : 'fa-user-plus'} mr-2`}></i>
+                {mockUserLimit ? 'Invite User' : 'Register Staff'}
               </Button>
             )}
           </div>
         </div>
+
+        {mockUserLimit?.isAtLimit && (
+          <LimitReachedBanner
+            title="User Seat Limit Reached"
+            usageLabel={`${mockUserLimit.current}/${mockUserLimit.max} users`}
+            message={`${mockUserLimit.tenantName} is on the Basic plan (max ${mockUserLimit.max} active users). Invite User is disabled until you upgrade to Pro.`}
+            onUpgradeToPro={mockUserLimit.onUpgradeToPro}
+          />
+        )}
+
+        {mockUserLimit && !mockUserLimit.isAtLimit && isMockInviteOpen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const res = mockUserLimit.onInviteMockUser(mockInviteName, mockInviteEmail, mockInviteRole);
+              if (res.ok) {
+                setBanner({ type: 'success', message: `Invited ${mockInviteName.trim()} (${mockInviteRole}) to ${mockUserLimit.tenantName}.` });
+                setMockInviteName('');
+                setMockInviteEmail('');
+                setIsMockInviteOpen(false);
+              } else {
+                setBanner({ type: 'error', message: res.error || 'Could not invite user.' });
+              }
+            }}
+            className="p-4 rounded-2xl bg-slate-50 dark:bg-[#13211a] border border-brand-600/30 dark:border-[#84cc16]/40 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
+          >
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={mockInviteName}
+                onChange={(e) => setMockInviteName(e.target.value)}
+                placeholder="e.g. Meron Tadesse"
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#0e1b14] border border-slate-300 dark:border-[#334b3f] text-xs font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Email</label>
+              <input
+                type="email"
+                required
+                value={mockInviteEmail}
+                onChange={(e) => setMockInviteEmail(e.target.value)}
+                placeholder="meron@example.test"
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#0e1b14] border border-slate-300 dark:border-[#334b3f] text-xs font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Role</label>
+              <select
+                value={mockInviteRole}
+                onChange={(e) => setMockInviteRole(e.target.value as Role)}
+                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-[#0e1b14] border border-slate-300 dark:border-[#334b3f] text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="viewer">Viewer</option>
+                <option value="waiter">Waiter</option>
+                <option value="manager">Manager</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 h-9 px-3 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold uppercase tracking-wider cursor-pointer"
+              >
+                Send Mock Invite
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMockInviteOpen(false)}
+                className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-[#334b3f] text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -416,11 +523,13 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
             </select>
             <select
               aria-label="Filter by branch"
+              disabled={mockUserLimit ? !mockUserLimit.allowMultiBranch : false}
+              title={mockUserLimit && !mockUserLimit.allowMultiBranch ? 'Single branch only on Basic plan (Pro required)' : undefined}
               value={branchFilter}
               onChange={(e) => setBranchFilter(e.target.value)}
-              className="bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-brand-600"
+              className="bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-brand-600 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <option value="">All Branches</option>
+              <option value="">{mockUserLimit && !mockUserLimit.allowMultiBranch ? 'Single Branch (Pro for Multi)' : 'All Branches'}</option>
               {branchOptions.map((b) => (
                 <option key={b} value={b}>{b}</option>
               ))}

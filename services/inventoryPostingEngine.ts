@@ -100,6 +100,9 @@ export class InventoryPostingEngine {
         throw new InventoryPostingError(`Inventory posting for order ${orderId} already exists`);
       }
 
+      const roundQty = (n: number) => Math.round(n * 10000) / 10000;
+      const roundCurrency = (n: number) => Math.round(n * 100) / 100;
+
       // STEP 4: Read all required inventory items
       const rawRequirements: { 
         inventoryItemId: string; 
@@ -108,9 +111,17 @@ export class InventoryPostingEngine {
       }[] = [];
 
       for (const item of order.items) {
+        const orderItemQty = Number(item.quantity);
+        if (!Number.isFinite(orderItemQty) || orderItemQty <= 0) {
+          throw new InventoryPostingError(`Invalid order item quantity for ${item.name || item.menuItemId}.`);
+        }
         if (item.resourceSnapshot && item.resourceSnapshot.ingredients) {
           for (const ingredient of item.resourceSnapshot.ingredients) {
-            const totalQuantity = ingredient.quantity * item.quantity;
+            const ingQty = Number(ingredient.quantity);
+            if (!Number.isFinite(ingQty) || ingQty < 0) {
+              throw new InventoryPostingError(`Invalid recipe ingredient quantity for ${ingredient.inventoryItemId}.`);
+            }
+            const totalQuantity = ingQty * orderItemQty;
             rawRequirements.push({
               inventoryItemId: ingredient.inventoryItemId,
               quantity: totalQuantity,
@@ -142,10 +153,16 @@ export class InventoryPostingEngine {
           const targetUnit = invData.unitOfMeasure;
           const normalizedQuantity = UnitConversionService.convertQuantity(req.quantity, req.unitOfMeasure, targetUnit);
 
+          if (!Number.isFinite(normalizedQuantity) || normalizedQuantity < 0) {
+            throw new Error(`Invalid converted quantity: ${normalizedQuantity}`);
+          }
+
           if (!aggregatedRequirements[req.inventoryItemId]) {
             aggregatedRequirements[req.inventoryItemId] = { quantity: 0, unitOfMeasure: targetUnit };
           }
-          aggregatedRequirements[req.inventoryItemId].quantity += normalizedQuantity;
+          aggregatedRequirements[req.inventoryItemId].quantity = roundQty(
+            aggregatedRequirements[req.inventoryItemId].quantity + normalizedQuantity
+          );
         } catch (error: any) {
           throw new InventoryConversionError(`Conversion failed for item ${req.inventoryItemId}: ${error.message}`);
         }
@@ -157,11 +174,13 @@ export class InventoryPostingEngine {
 
       for (const [id, req] of Object.entries(aggregatedRequirements)) {
         const invData = inventoryMap.get(id);
-        const previousStock = invData.currentStock || 0;
+        const rawPrev = Number(invData.currentStock ?? 0);
+        const previousStock = Number.isFinite(rawPrev) ? rawPrev : 0;
         // Allows negative stock
-        const newStock = previousStock - req.quantity;
-        const unitCost = invData.unitCost || 0;
-        const totalCost = unitCost * req.quantity;
+        const newStock = roundQty(previousStock - req.quantity);
+        const rawCost = Number(invData.costPerUnit ?? invData.unitCost ?? 0);
+        const unitCost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0;
+        const totalCost = roundCurrency(unitCost * req.quantity);
 
         movements.push({
           inventoryItemId: id,
@@ -173,7 +192,7 @@ export class InventoryPostingEngine {
           totalCost
         });
 
-        totalCalculatedCost += totalCost;
+        totalCalculatedCost = roundCurrency(totalCalculatedCost + totalCost);
 
         const invRef = doc(db as import('firebase/firestore').Firestore, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}`, id);
         transaction.update(invRef, {
@@ -336,6 +355,9 @@ export class InventoryPostingEngine {
           throw new InventoryPostingError(`Inventory posting for order ${orderId} already exists`);
         }
 
+        const roundQty = (n: number) => Math.round(n * 10000) / 10000;
+        const roundCurrency = (n: number) => Math.round(n * 100) / 100;
+
         // Read all required inventory items
         const rawRequirements: { 
           inventoryItemId: string; 
@@ -344,9 +366,17 @@ export class InventoryPostingEngine {
         }[] = [];
 
         for (const item of order.items) {
+          const orderItemQty = Number(item.quantity);
+          if (!Number.isFinite(orderItemQty) || orderItemQty <= 0) {
+            throw new InventoryPostingError(`Invalid order item quantity for ${item.name || item.menuItemId}.`);
+          }
           if (item.resourceSnapshot && item.resourceSnapshot.ingredients) {
             for (const ingredient of item.resourceSnapshot.ingredients) {
-              const totalQuantity = ingredient.quantity * item.quantity;
+              const ingQty = Number(ingredient.quantity);
+              if (!Number.isFinite(ingQty) || ingQty < 0) {
+                throw new InventoryPostingError(`Invalid recipe ingredient quantity for ${ingredient.inventoryItemId}.`);
+              }
+              const totalQuantity = ingQty * orderItemQty;
               rawRequirements.push({
                 inventoryItemId: ingredient.inventoryItemId,
                 quantity: totalQuantity,
@@ -378,10 +408,16 @@ export class InventoryPostingEngine {
             const targetUnit = invData.unitOfMeasure;
             const normalizedQuantity = UnitConversionService.convertQuantity(req.quantity, req.unitOfMeasure, targetUnit);
 
+            if (!Number.isFinite(normalizedQuantity) || normalizedQuantity < 0) {
+              throw new Error(`Invalid converted quantity: ${normalizedQuantity}`);
+            }
+
             if (!aggregatedRequirements[req.inventoryItemId]) {
               aggregatedRequirements[req.inventoryItemId] = { quantity: 0, unitOfMeasure: targetUnit };
             }
-            aggregatedRequirements[req.inventoryItemId].quantity += normalizedQuantity;
+            aggregatedRequirements[req.inventoryItemId].quantity = roundQty(
+              aggregatedRequirements[req.inventoryItemId].quantity + normalizedQuantity
+            );
           } catch (error: any) {
             throw new InventoryConversionError(`Conversion failed for item ${req.inventoryItemId}: ${error.message}`);
           }
@@ -393,10 +429,12 @@ export class InventoryPostingEngine {
 
         for (const [id, req] of Object.entries(aggregatedRequirements)) {
           const invData = inventoryMap.get(id);
-          const previousStock = invData.currentStock || 0;
-          const newStock = previousStock - req.quantity;
-          const unitCost = invData.unitCost || 0;
-          const totalCost = unitCost * req.quantity;
+          const rawPrev = Number(invData.currentStock ?? 0);
+          const previousStock = Number.isFinite(rawPrev) ? rawPrev : 0;
+          const newStock = roundQty(previousStock - req.quantity);
+          const rawCost = Number(invData.costPerUnit ?? invData.unitCost ?? 0);
+          const unitCost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0;
+          const totalCost = roundCurrency(unitCost * req.quantity);
 
           movements.push({
             inventoryItemId: id,
@@ -408,9 +446,9 @@ export class InventoryPostingEngine {
             totalCost
           });
 
-          totalCalculatedCost += totalCost;
+          totalCalculatedCost = roundCurrency(totalCalculatedCost + totalCost);
 
-          // STEP 7: Update inventory quantities inside transaction
+          // STEP 7: Update inventory quantities inside transaction (only stock fields for supervisor/cashier rules)
           const invRef = doc(db as import('firebase/firestore').Firestore, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}`, id);
           transaction.update(invRef, {
             currentStock: newStock,

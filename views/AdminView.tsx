@@ -6,6 +6,7 @@ import { OrderInspectorModal, ConfirmationModal, TaskEditModal } from '../compon
 import { Button } from '../components/Button';
 import { db } from '../services/databaseService';
 import { digitizeMenuFromImage } from '../services/geminiService';
+import { QRCodeSVG } from 'qrcode.react';
 import { SUBSCRIPTION_PLAN_CATALOG, normalizePlan, hasPlanFeature } from '../lib/planEntitlements';
 import {
     isServerApiEnabled,
@@ -36,6 +37,33 @@ import { firestore } from '../services/firestoreService';
 import { FoodCostService, MonthlyCOGSResult, MenuItemProfitabilityRecord, TopPerformingItemsResult, MenuItemProfitabilityResult } from '../services/foodCostService';
 import { ForecastingService, ScenarioParameters, ForecastingReport, ForecastItem } from '../services/forecastingService';
 import { ProcurementIntelligenceService, ProcurementDashboard, ProcurementItemReport, ABCAnalysis } from '../services/procurementIntelligenceService';
+import { MockTierEntitlements, MockSubscriptionTier } from '../lib/mockTenantConfig';
+import { MockAiInsightSummary } from '../data/mockTenants';
+import { MockAiQaEntry } from '../contexts/MockTenantContext';
+import {
+    UpgradeToProView,
+    LimitReachedBanner,
+    MockAiAnalyticsPanel,
+    exportTenantRecordsCsv,
+} from '../components/SubscriptionGateViews';
+
+export interface AdminViewMockModeProps {
+    tenantId: string;
+    tenantName: string;
+    activeTier: MockSubscriptionTier;
+    activeBranch: string;
+    branches: string[];
+    entitlements: MockTierEntitlements;
+    activeUserCount: number;
+    aiSummary: MockAiInsightSummary | null;
+    aiHistory: MockAiQaEntry[];
+    onAskAi: (question: string) => void;
+    onClearAi: () => void;
+    onSwitchTier: (tier: MockSubscriptionTier) => void;
+    onSwitchBranch: (branch: string) => void;
+    onAddMockRecord: () => { ok: boolean; error?: string };
+    onInviteMockUser: (name: string, email: string, role: Role) => { ok: boolean; error?: string };
+}
 
 interface AdminViewProps {
     activeSection: string;
@@ -50,15 +78,16 @@ interface AdminViewProps {
     staffDirectory?: UserProfile[];
     roleDefinitions: RoleDefinition[];
     tasks?: Task[];
-    onToggleAvailability?: (id: string) => void;
-    onToggleGuestVisibility?: (id: string) => void;
+    onToggleAvailability?: (id: string) => Promise<void> | void;
+    onToggleGuestVisibility?: (id: string) => Promise<void> | void;
     onUpdateRole?: (role: RoleDefinition) => void;
     onDeleteRole?: (roleId: string) => void;
     onAddTask?: (task: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'createdByCode'>) => void;
     onUpdateTask?: (task: Task) => void;
     onDeleteTask?: (id: string) => void;
-    onUpdateTable?: (table: Table) => void;
-    onAddMenuItems?: (items: Partial<MenuItem>[]) => void;
+    onUpdateTable?: (table: Table) => Promise<boolean> | boolean | void;
+    onAddMenuItems?: (items: Partial<MenuItem>[]) => Promise<boolean> | boolean | void;
+    onUpdateMenuItem?: (item: MenuItem) => Promise<boolean> | boolean | void;
     onUpdateStaffStatus?: (phone: string, status: UserStatus) => Promise<void> | void;
     onUpdateStaffRole?: (staffId: string, role: Role) => Promise<void> | void;
     onRegisterStaff?: (name: string, email: string, role: Role, password: string) => Promise<void>;
@@ -70,9 +99,9 @@ interface AdminViewProps {
         branches: string[];
     }) => Promise<void>;
     currentUserRole?: Role;
-    onCreateIngredient?: (ing: Partial<Ingredient>) => void;
-    onUpdateIngredient?: (id: string, updates: Partial<Ingredient>) => void;
-    onDeleteIngredient?: (id: string) => void;
+    onCreateIngredient?: (ing: Partial<Ingredient>) => Promise<boolean> | boolean | void;
+    onUpdateIngredient?: (id: string, updates: Partial<Ingredient>) => Promise<boolean> | boolean | void;
+    onDeleteIngredient?: (id: string) => Promise<boolean> | boolean | void;
     organizationId?: string;
     userId?: string;
     shifts?: ShiftRecord[];
@@ -85,6 +114,7 @@ interface AdminViewProps {
     currentUserName?: string;
     currentUserPhone?: string;
     onBillingActivated?: (plan: OrganizationPlan, status: OrganizationStatus) => void;
+    mockMode?: AdminViewMockModeProps;
 }
 
 const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
@@ -121,11 +151,12 @@ const MenuDigitizationModal = ({
     isOpen: boolean, 
     onClose: () => void, 
     categories: MenuCategory[], 
-    onInjest: (items: Partial<MenuItem>[]) => void,
+    onInjest: (items: Partial<MenuItem>[]) => Promise<boolean | void | undefined> | boolean | void,
     organizationId?: string
 }) => {
     const [preview, setPreview] = useState<string | null>(null);
     const [isProcessing, setIsProcessing] = useState(false);
+    const [isCommitting, setIsCommitting] = useState(false);
     const [isSuccess, setIsSuccess] = useState(false);
     const [digitizedItems, setDigitizedItems] = useState<Partial<MenuItem>[]>([]);
     const [error, setError] = useState<string | null>(null);
@@ -234,12 +265,37 @@ const MenuDigitizationModal = ({
         setDigitizedItems(prev => prev.map(item => ({ ...item, categoryId: catId })));
     };
 
-    const handleConfirmInjest = () => {
-        onInjest(digitizedItems);
-        setIsSuccess(true);
-        setTimeout(() => {
-            onClose();
-        }, 2000);
+    const handleConfirmInjest = async () => {
+        if (isCommitting || digitizedItems.length === 0) return;
+        for (let i = 0; i < digitizedItems.length; i++) {
+            const it = digitizedItems[i];
+            if (!String(it.name || '').trim()) {
+                setError(`Item #${i + 1} must have a name before committing.`);
+                return;
+            }
+            const parsedPrice = Number(it.price);
+            if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+                setError(`"${it.name}" must have a valid price of 0 or greater.`);
+                return;
+            }
+        }
+        setError(null);
+        setIsCommitting(true);
+        try {
+            const result = await onInjest(digitizedItems);
+            if (result === false) {
+                setError('Failed to commit menu items. Please check permissions and retry.');
+                return;
+            }
+            setIsSuccess(true);
+            setTimeout(() => {
+                onClose();
+            }, 1500);
+        } catch (err: any) {
+            setError(err?.message || 'Failed to commit menu items.');
+        } finally {
+            setIsCommitting(false);
+        }
     };
 
     return (
@@ -422,9 +478,15 @@ const MenuDigitizationModal = ({
                                                 <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">Price ($)</label>
                                                 <input 
                                                     type="number"
+                                                    min="0"
+                                                    step="any"
                                                     className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2 text-xs font-black outline-none focus:border-brand-500"
-                                                    value={item.price}
-                                                    onChange={e => updateDigitizedItem(idx, { price: parseFloat(e.target.value) })}
+                                                    value={Number.isFinite(item.price) ? item.price : ''}
+                                                    onChange={e => {
+                                                        const raw = e.target.value;
+                                                        const parsed = raw === '' ? 0 : parseFloat(raw);
+                                                        updateDigitizedItem(idx, { price: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0 });
+                                                    }}
                                                 />
                                             </div>
                                         </div>
@@ -476,10 +538,11 @@ const MenuDigitizationModal = ({
                         {digitizedItems.length > 0 && !isSuccess && (
                             <div className="p-8 border-t border-slate-100 bg-slate-50/50">
                                 <Button 
-                                    onClick={handleConfirmInjest} 
-                                    className="w-full h-18 rounded-3xl shadow-glow font-black uppercase text-sm tracking-widest"
+                                    onClick={handleConfirmInjest}
+                                    disabled={isCommitting}
+                                    className="w-full h-18 rounded-3xl shadow-glow font-black uppercase text-sm tracking-widest disabled:opacity-60"
                                 >
-                                    Commit {digitizedItems.length} Extracted Records
+                                    {isCommitting ? 'Committing Records...' : `Commit ${digitizedItems.length} Extracted Records`}
                                 </Button>
                                 <p className="text-center text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-4 opacity-60 italic">Validating identified nodes before commit.</p>
                             </div>
@@ -519,6 +582,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     onArchiveStaffProfile,
     onSavePersonnelSettings,
     onAddMenuItems,
+    onUpdateMenuItem,
     currentUserRole,
     onCreateIngredient,
     onUpdateIngredient,
@@ -534,7 +598,8 @@ const AdminView: React.FC<AdminViewProps> = ({
     currentUserEmail,
     currentUserName,
     currentUserPhone,
-    onBillingActivated
+    onBillingActivated,
+    mockMode
 }) => {
     const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
     const [staffRegError, setStaffRegError] = useState<string | null>(null);
@@ -720,13 +785,15 @@ const AdminView: React.FC<AdminViewProps> = ({
     const handleInspectPosting = async (postingId: string) => {
         if (!organizationId) return;
         try {
-            setIsReconciliationLoading(true);
+            setReconciliationError(null);
             const doc = await firestore.inventoryPostings.getById(organizationId, postingId);
+            if (!doc) {
+                setReconciliationError(`Ledger posting ${postingId} was not found.`);
+                return;
+            }
             setInspectedPosting(doc);
         } catch (err: any) {
             setReconciliationError(`Inspection failed: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-            setIsReconciliationLoading(false);
         }
     };
 
@@ -1071,6 +1138,10 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
     const [isIngredientModalOpen, setIsIngredientModalOpen] = useState(false);
+    const [isSavingIngredient, setIsSavingIngredient] = useState(false);
+    const [restockingMap, setRestockingMap] = useState<Record<string, boolean>>({});
+    const [isRefuelingAll, setIsRefuelingAll] = useState(false);
+    const [ingredientToDelete, setIngredientToDelete] = useState<{ id: string; name: string } | null>(null);
 
     // Generate QR Code state
     const [isQRModalOpen, setIsQRModalOpen] = useState(false);
@@ -1080,6 +1151,72 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [qrSelectedTableId, setQrSelectedTableId] = useState('');
     const [qrColor, setQrColor] = useState('#0f172a');
     const [qrCopied, setQrCopied] = useState(false);
+    const [qrCopyError, setQrCopyError] = useState<string | null>(null);
+    const qrPreviewRef = useRef<HTMLDivElement>(null);
+    const [togglingMenuMap, setTogglingMenuMap] = useState<Record<string, boolean>>({});
+    const [editingMenuItem, setEditingMenuItem] = useState<MenuItem | null>(null);
+    const [menuItemForm, setMenuItemForm] = useState({
+        name: '',
+        description: '',
+        categoryId: '',
+        price: '0',
+        image: '',
+        available: true,
+        visible_to_guest: true
+    });
+    const [isSavingMenuItem, setIsSavingMenuItem] = useState(false);
+    const [menuItemFormError, setMenuItemFormError] = useState<string | null>(null);
+
+    const openEditMenuItem = (item: MenuItem) => {
+        setMenuItemFormError(null);
+        setEditingMenuItem(item);
+        setMenuItemForm({
+            name: item.name,
+            description: item.description || '',
+            categoryId: item.categoryId || categories[0]?.id || '',
+            price: String(item.price),
+            image: item.image || '',
+            available: item.status === MenuItemStatus.AVAILABLE,
+            visible_to_guest: Boolean(item.visible_to_guest)
+        });
+    };
+
+    const handleSaveMenuItemForm = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!editingMenuItem || !onUpdateMenuItem || isSavingMenuItem) return;
+        const trimmedName = menuItemForm.name.trim();
+        if (!trimmedName) {
+            setMenuItemFormError('Item name is required.');
+            return;
+        }
+        const parsedPrice = Number(menuItemForm.price);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+            setMenuItemFormError('Price must be a valid non-negative number.');
+            return;
+        }
+        setMenuItemFormError(null);
+        setIsSavingMenuItem(true);
+        try {
+            const ok = await onUpdateMenuItem({
+                ...editingMenuItem,
+                name: trimmedName,
+                description: menuItemForm.description.trim(),
+                categoryId: menuItemForm.categoryId || categories[0]?.id || editingMenuItem.categoryId,
+                price: Math.round(parsedPrice * 100) / 100,
+                image: menuItemForm.image.trim(),
+                status: menuItemForm.available ? MenuItemStatus.AVAILABLE : MenuItemStatus.UNAVAILABLE,
+                available: menuItemForm.available,
+                visible_to_guest: menuItemForm.visible_to_guest
+            });
+            if (ok !== false) {
+                setEditingMenuItem(null);
+            }
+        } catch (err: any) {
+            setMenuItemFormError(err?.message || 'Failed to save menu item.');
+        } finally {
+            setIsSavingMenuItem(false);
+        }
+    };
 
     const openQRGenerator = (type?: 'ITEM' | 'CATEGORY' | 'TABLE', targetId?: string) => {
         if (type) {
@@ -1119,58 +1256,77 @@ const AdminView: React.FC<AdminViewProps> = ({
         { id: 'u_5', timestamp: Date.now() - 6 * 3600 * 1000, staffName: 'Manager John', action: 'DEPS_REPLENISH', ingredientName: 'Tomato Sauce', amount: 15, unit: 'litre', reason: 'Wholesale batch delivery logging' }
     ]);
 
-    const handleSaveIngredient = (e: React.FormEvent) => {
-        e.preventDefault();
+    const inventoryActorLabel = currentUserRole ? currentUserRole.replace(/_/g, ' ').toUpperCase() : 'STAFF';
 
-        if (editingIngredient) {
-            if (onUpdateIngredient) onUpdateIngredient(editingIngredient.id, { name: ingredientForm.name, stock: Number(ingredientForm.stock), unit: ingredientForm.unit });
-            setUsageReports(prev => [
-                {
-                    id: `u_${Date.now()}`,
-                    timestamp: Date.now(),
-                    staffName: 'Manager John',
-                    action: 'DEPS_EDIT',
-                    ingredientName: ingredientForm.name,
-                    amount: Number(ingredientForm.stock),
-                    unit: ingredientForm.unit,
-                    reason: `Calibrated stock database levels to ${ingredientForm.stock} ${ingredientForm.unit}.`
-                },
-                ...prev
-            ]);
-        } else {
-            const newId = ingredientForm.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || `ing_${Date.now()}`;
-            const finalId = ingredients.some(i => i.id === newId) ? `${newId}_${Date.now()}` : newId;
-            const newIng: Partial<Ingredient> = {
-                id: finalId,
-                name: ingredientForm.name,
-                stock: Number(ingredientForm.stock),
-                unit: ingredientForm.unit
-            };
-            if (onCreateIngredient) onCreateIngredient(newIng);
-            setUsageReports(prev => [
-                {
-                    id: `u_${Date.now()}`,
-                    timestamp: Date.now(),
-                    staffName: 'Manager John',
-                    action: 'DEPS_ADD',
-                    ingredientName: ingredientForm.name,
-                    amount: Number(ingredientForm.stock),
-                    unit: ingredientForm.unit,
-                    reason: `Registered brand new item into core food stock balance: ${ingredientForm.stock} ${ingredientForm.unit}.`
-                },
-                ...prev
-            ]);
+    const handleSaveIngredient = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (isSavingIngredient) return;
+
+        const trimmedName = ingredientForm.name.trim();
+        const stockVal = Number(ingredientForm.stock);
+        if (!trimmedName || !Number.isFinite(stockVal) || stockVal < 0) return;
+        const roundedStock = Math.round(stockVal * 10000) / 10000;
+
+        setIsSavingIngredient(true);
+        try {
+            if (editingIngredient) {
+                const res = onUpdateIngredient
+                    ? await onUpdateIngredient(editingIngredient.id, { name: trimmedName, stock: roundedStock, unit: ingredientForm.unit })
+                    : false;
+                if (res === false) return;
+                setUsageReports(prev => [
+                    {
+                        id: `u_${Date.now()}`,
+                        timestamp: Date.now(),
+                        staffName: inventoryActorLabel,
+                        action: 'DEPS_EDIT',
+                        ingredientName: trimmedName,
+                        amount: roundedStock,
+                        unit: ingredientForm.unit,
+                        reason: `Calibrated stock database levels to ${roundedStock} ${ingredientForm.unit}.`
+                    },
+                    ...prev
+                ]);
+            } else {
+                const newId = trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || `ing_${Date.now()}`;
+                const finalId = ingredients.some(i => i.id === newId) ? `${newId}_${Date.now()}` : newId;
+                const newIng: Partial<Ingredient> = {
+                    id: finalId,
+                    name: trimmedName,
+                    stock: roundedStock,
+                    unit: ingredientForm.unit
+                };
+                const res = onCreateIngredient ? await onCreateIngredient(newIng) : false;
+                if (res === false) return;
+                setUsageReports(prev => [
+                    {
+                        id: `u_${Date.now()}`,
+                        timestamp: Date.now(),
+                        staffName: inventoryActorLabel,
+                        action: 'DEPS_ADD',
+                        ingredientName: trimmedName,
+                        amount: roundedStock,
+                        unit: ingredientForm.unit,
+                        reason: `Registered brand new item into core food stock balance: ${roundedStock} ${ingredientForm.unit}.`
+                    },
+                    ...prev
+                ]);
+            }
+            setIsIngredientModalOpen(false);
+        } finally {
+            setIsSavingIngredient(false);
         }
-        setIsIngredientModalOpen(false);
     };
 
-    const handleDeleteIngredient = (id: string, name: string) => {
-        if (onDeleteIngredient) onDeleteIngredient(id);
+    const handleDeleteIngredient = async (id: string, name: string) => {
+        if (!onDeleteIngredient) return;
+        const res = await onDeleteIngredient(id);
+        if (res === false) return;
         setUsageReports(prev => [
             {
                 id: `u_${Date.now()}`,
                 timestamp: Date.now(),
-                staffName: 'Manager John',
+                staffName: inventoryActorLabel,
                 action: 'DEPS_DELETE',
                 ingredientName: name,
                 unit: '',
@@ -1180,11 +1336,15 @@ const AdminView: React.FC<AdminViewProps> = ({
         ]);
     };
 
+    const canManageInventory = ['system_admin', 'owner', 'manager'].includes(currentUserRole || '');
+    const canAdjustInventoryStock = canManageInventory || ['supervisor', 'cashier'].includes(currentUserRole || '');
+
     const canManageRoles = db.canManageRoles(currentUserRole || 'guest');
     const canManagePersonnel = currentUserRole === 'owner' || currentUserRole === 'system_admin';
     const canManageBilling = currentUserRole === 'owner' || currentUserRole === 'system_admin';
     const canViewAuditTrail = currentUserRole === 'owner' || currentUserRole === 'manager' || currentUserRole === 'system_admin';
     const canManageMenu = db.canManageMenu(currentUserRole || 'guest');
+    const canManageFloor = ['system_admin', 'owner', 'manager'].includes(currentUserRole || '');
     const activeOrgPlan = normalizePlan(billingStatus?.organization?.plan || organizationProfile?.plan);
     const activeOrgStatus = (billingStatus?.organization?.status || organizationProfile?.status || 'ACTIVE') as OrganizationStatus;
     const canUseAiDigitizer = hasPlanFeature(activeOrgPlan, 'AI_MENU_DIGITIZER');
@@ -1535,10 +1695,30 @@ const AdminView: React.FC<AdminViewProps> = ({
                       <span className="w-2 h-2 shrink-0 rounded-full bg-brand-600 dark:bg-[#84cc16]"></span>
                   </h2>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                      Authenticated Security Uplink Verified
+                      {mockMode
+                          ? `${mockMode.tenantName} · ${mockMode.activeTier.toUpperCase()} Plan · Branch: ${mockMode.activeBranch}`
+                          : 'Authenticated Security Uplink Verified'}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 items-center">
+                    {mockMode && (
+                        <div className="flex items-center gap-1.5" title={mockMode.entitlements.allowMultiBranch ? 'Switch branch location' : 'Single branch only on Basic plan (Pro required)'}>
+                            {!mockMode.entitlements.allowMultiBranch && (
+                                <i className="fas fa-lock text-[10px] text-amber-500"></i>
+                            )}
+                            <select
+                                aria-label="Active Branch"
+                                value={mockMode.activeBranch}
+                                disabled={!mockMode.entitlements.allowMultiBranch}
+                                onChange={(e) => mockMode.onSwitchBranch(e.target.value)}
+                                className="h-8 px-2.5 rounded-lg border border-border bg-slate-50 dark:bg-[#13211a] text-xs font-medium text-slate-900 dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {mockMode.branches.map((b) => (
+                                    <option key={b} value={b}>{b}</option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
                     {/* Low Stock Alerts Notification Button */}
                     <button 
                         onClick={() => setIsLowStockModalOpen(true)}
@@ -1553,7 +1733,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                         )}
                     </button>
 
-                    {activeSection === 'ADMIN_ROLES' && canManageRoles && (
+                    {activeSection === 'ADMIN_ROLES' && canManageRoles && (!mockMode || mockMode.entitlements.allowCustomRoles) && (
                         <Button 
                             size="sm"
                             onClick={() => { setEditingRole(null); setIsRoleModalOpen(true); }}
@@ -1563,6 +1743,22 @@ const AdminView: React.FC<AdminViewProps> = ({
                     )}
                     {activeSection === 'ADMIN_MENU' && (
                         <div className="flex gap-2 flex-wrap items-center">
+                            {mockMode && canManageMenu && (
+                                <button
+                                    type="button"
+                                    disabled={menu.length >= mockMode.entitlements.maxRecords}
+                                    onClick={() => mockMode.onAddMockRecord()}
+                                    title={
+                                        menu.length >= mockMode.entitlements.maxRecords
+                                            ? `Basic limit reached (${menu.length}/${mockMode.entitlements.maxRecords}). Upgrade to Pro.`
+                                            : 'Add a mock tenant-scoped menu record'
+                                    }
+                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors border whitespace-nowrap shrink-0 bg-brand-600 hover:bg-brand-700 border-brand-600 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    <i className={`fas ${menu.length >= mockMode.entitlements.maxRecords ? 'fa-lock' : 'fa-plus'} text-xs`}></i>
+                                    Add Record ({menu.length}/{Number.isFinite(mockMode.entitlements.maxRecords) ? mockMode.entitlements.maxRecords : '∞'})
+                                </button>
+                            )}
                             {canManageMenu && (
                                 <button
                                     onClick={() => {
@@ -1655,15 +1851,16 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 block">Station Status</label>
                                             <select
                                                 value={table.status}
+                                                disabled={!canManageFloor}
                                                 onChange={(e) => {
-                                                    if (onUpdateTable) {
-                                                        onUpdateTable({
+                                                    if (canManageFloor && onUpdateTable) {
+                                                        void onUpdateTable({
                                                             ...table,
                                                             status: e.target.value as any
                                                         });
                                                     }
                                                 }}
-                                                className="w-full h-11 bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3 text-xs font-bold text-slate-900 dark:text-white focus:border-brand-600 dark:focus:border-[#84cc16] focus:outline-none"
+                                                className="w-full h-11 bg-slate-50 dark:bg-[#13211a] border border-slate-300 dark:border-[#334b3f] rounded-xl px-3 text-xs font-bold text-slate-900 dark:text-white focus:border-brand-600 dark:focus:border-[#84cc16] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                                             >
                                                 <option value="AVAILABLE">🟢 Available</option>
                                                 <option value="OCCUPIED">🔵 Occupied</option>
@@ -1691,6 +1888,14 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                 {activeSection === 'ADMIN_ROLES' && canManageRoles && (
                     <div className="w-full space-y-4 pb-6">
+                         {mockMode && !mockMode.entitlements.allowCustomRoles ? (
+                             <UpgradeToProView
+                                 featureName="Custom Role & Permission Management"
+                                 description="Creating, editing, and managing custom RBAC authority matrices requires the Pro subscription tier."
+                                 tenantName={mockMode.tenantName}
+                                 onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                             />
+                         ) : (
                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 animate-in fade-in duration-500">
                              {roleDefinitions.map(role => {
                                  const isProtectedRole = role.id === 'system_admin' && currentUserRole !== 'system_admin';
@@ -1752,6 +1957,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                  );
                              })}
                          </div>
+                         )}
                     </div>
                 )}
 
@@ -1771,6 +1977,19 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 onUpdateStaffRole={onUpdateStaffRole}
                                 onArchiveStaffProfile={onArchiveStaffProfile}
                                 onSavePersonnelSettings={onSavePersonnelSettings}
+                                mockUserLimit={
+                                    mockMode
+                                        ? {
+                                              current: mockMode.activeUserCount,
+                                              max: mockMode.entitlements.maxUsers,
+                                              isAtLimit: mockMode.activeUserCount >= mockMode.entitlements.maxUsers,
+                                              tenantName: mockMode.tenantName,
+                                              allowMultiBranch: mockMode.entitlements.allowMultiBranch,
+                                              onInviteMockUser: mockMode.onInviteMockUser,
+                                              onUpgradeToPro: () => mockMode.onSwitchTier('pro'),
+                                          }
+                                        : undefined
+                                }
                             />
                         )}
 
@@ -2617,9 +2836,9 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 <button
                                                     onClick={() => handleRunProcurement(true)}
                                                     disabled={isProcurementLoading}
-                                                    className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-755 text-slate-700 dark:text-slate-300 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-sm"
+                                                    className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-755 text-slate-700 dark:text-slate-300 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
                                                 >
-                                                    <i className="fas fa-rotate"></i>
+                                                    <i className={`fas fa-rotate ${isProcurementLoading ? 'animate-spin' : ''}`}></i>
                                                     Refresh Models
                                                 </button>
                                             </div>
@@ -2828,16 +3047,18 @@ const AdminView: React.FC<AdminViewProps> = ({
                             <div className="h-full flex flex-col items-center justify-center opacity-40 py-20 text-center">
                                 <i className="fas fa-boxes-stacked text-8xl mb-8 text-slate-300 dark:text-slate-700"></i>
                                 <p className="text-xl font-black uppercase tracking-[0.5em] text-slate-800 dark:text-slate-300">Inventory Void</p>
-                                <button 
-                                    onClick={() => {
-                                        setEditingIngredient(null);
-                                        setIngredientForm({ name: '', stock: 10, unit: 'piece' });
-                                        setIsIngredientModalOpen(true);
-                                    }}
-                                    className="mt-6 h-12 px-6 bg-brand-500 hover:bg-brand-400 text-white rounded-2xl uppercase tracking-widest font-black text-[10px] shadow-glow cursor-pointer transition-all active:scale-95"
-                                >
-                                    Add First Stock Item
-                                </button>
+                                {canManageInventory && (
+                                    <button 
+                                        onClick={() => {
+                                            setEditingIngredient(null);
+                                            setIngredientForm({ name: '', stock: 10, unit: 'piece' });
+                                            setIsIngredientModalOpen(true);
+                                        }}
+                                        className="mt-6 h-12 px-6 bg-brand-500 hover:bg-brand-400 text-white rounded-2xl uppercase tracking-widest font-black text-[10px] shadow-glow cursor-pointer transition-all active:scale-95"
+                                    >
+                                        Add First Stock Item
+                                    </button>
+                                )}
                             </div>
                         ) : (
                             <div className="grid grid-cols-1 xl:grid-cols-3 gap-12 animate-in fade-in duration-500">
@@ -2874,17 +3095,19 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             <h4 className="font-sans font-black text-slate-900 dark:text-white uppercase tracking-widest text-xs">Resources Controls</h4>
                                             <p className="text-[9px] text-slate-400 uppercase tracking-widest mt-1">Calibrate, replenish, or register active food stock</p>
                                         </div>
-                                        <button 
-                                            onClick={() => {
-                                                setEditingIngredient(null);
-                                                setIngredientForm({ name: '', stock: 10, unit: 'piece' });
-                                                setIsIngredientModalOpen(true);
-                                            }}
-                                            className="h-12 px-6 bg-brand-500 hover:bg-brand-400 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-glow active:scale-95 transition-all flex items-center gap-2 cursor-pointer border border-brand-400/20"
-                                        >
-                                            <i className="fas fa-plus"></i>
-                                            Add Food Stock
-                                        </button>
+                                        {canManageInventory && (
+                                            <button 
+                                                onClick={() => {
+                                                    setEditingIngredient(null);
+                                                    setIngredientForm({ name: '', stock: 10, unit: 'piece' });
+                                                    setIsIngredientModalOpen(true);
+                                                }}
+                                                className="h-12 px-6 bg-brand-500 hover:bg-brand-400 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-glow active:scale-95 transition-all flex items-center gap-2 cursor-pointer border border-brand-400/20"
+                                            >
+                                                <i className="fas fa-plus"></i>
+                                                Add Food Stock
+                                            </button>
+                                        )}
                                     </div>
 
                                     {/* Grid of stock cards */}
@@ -2893,25 +3116,35 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             const isLow = ing.stock < 10;
                                             const standardLevel = 50;
                                             const percentage = Math.min(100, Math.floor((ing.stock / standardLevel) * 100));
+                                            const isRestocking = Boolean(restockingMap[ing.id]);
 
-                                            const handleRestock = (amount: number) => {
-                                                if (onUpdateIngredient) onUpdateIngredient(ing.id, { stock: ing.stock + amount });
-                                                setUsageReports(rep => [
-                                                            {
-                                                                id: `u_${Date.now()}`,
-                                                                timestamp: Date.now(),
-                                                                staffName: 'Manager John',
-                                                                action: 'DEPS_REPLENISH',
-                                                                ingredientName: ing.name,
-                                                                amount,
-                                                                unit: ing.unit,
-                                                                reason: `Restocked manually by +${amount} ${ing.unit}`
-                                                            },
-                                                            ...rep
-                                                        ]);
+                                            const handleRestock = async (amount: number) => {
+                                                if (!canAdjustInventoryStock || isRestocking || !onUpdateIngredient) return;
+                                                setRestockingMap(prev => ({ ...prev, [ing.id]: true }));
+                                                try {
+                                                    const nextStock = Math.round((Number(ing.stock || 0) + amount) * 10000) / 10000;
+                                                    const res = await onUpdateIngredient(ing.id, { stock: nextStock });
+                                                    if (res === false) return;
+                                                    setUsageReports(rep => [
+                                                        {
+                                                            id: `u_${Date.now()}`,
+                                                            timestamp: Date.now(),
+                                                            staffName: inventoryActorLabel,
+                                                            action: 'DEPS_REPLENISH',
+                                                            ingredientName: ing.name,
+                                                            amount,
+                                                            unit: ing.unit,
+                                                            reason: `Restocked manually by +${amount} ${ing.unit}`
+                                                        },
+                                                        ...rep
+                                                    ]);
+                                                } finally {
+                                                    setRestockingMap(prev => ({ ...prev, [ing.id]: false }));
+                                                }
                                             };
 
                                             const handleEditInit = () => {
+                                                if (!canManageInventory) return;
                                                 setEditingIngredient(ing);
                                                 setIngredientForm({ name: ing.name, stock: ing.stock, unit: ing.unit });
                                                 setIsIngredientModalOpen(true);
@@ -2925,23 +3158,25 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                         </span>
                                                     )}
 
-                                                    {/* Edit & Delete Action Buttons */}
-                                                    <div className="absolute top-6 right-6 flex gap-2">
-                                                        <button 
-                                                            onClick={handleEditInit}
-                                                            className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-705 text-slate-500 dark:text-slate-400 flex items-center justify-center text-xs transition-colors cursor-pointer border border-slate-200/40 dark:border-slate-700/40 active:scale-90"
-                                                            title="Edit Stock Item"
-                                                        >
-                                                            <i className="fas fa-pencil-alt text-[10px]"></i>
-                                                        </button>
-                                                        <button 
-                                                            onClick={() => handleDeleteIngredient(ing.id, ing.name)}
-                                                            className="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900 text-rose-500 dark:text-rose-450 flex items-center justify-center text-xs transition-colors cursor-pointer border border-rose-150/50 dark:border-rose-900/30 active:scale-90"
-                                                            title="Delete Stock Item"
-                                                        >
-                                                            <i className="fas fa-trash-can text-[10px]"></i>
-                                                        </button>
-                                                    </div>
+                                                    {/* Edit & Delete Action Buttons (Owner/Manager/System Admin only per firestore.rules) */}
+                                                    {canManageInventory && (
+                                                        <div className="absolute top-6 right-6 flex gap-2">
+                                                            <button 
+                                                                onClick={handleEditInit}
+                                                                className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-705 text-slate-500 dark:text-slate-400 flex items-center justify-center text-xs transition-colors cursor-pointer border border-slate-200/40 dark:border-slate-700/40 active:scale-90"
+                                                                title="Edit Stock Item"
+                                                            >
+                                                                <i className="fas fa-pencil-alt text-[10px]"></i>
+                                                            </button>
+                                                            <button 
+                                                                onClick={() => setIngredientToDelete({ id: ing.id, name: ing.name })}
+                                                                className="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900 text-rose-500 dark:text-rose-450 flex items-center justify-center text-xs transition-colors cursor-pointer border border-rose-150/50 dark:border-rose-900/30 active:scale-90"
+                                                                title="Delete Stock Item"
+                                                            >
+                                                                <i className="fas fa-trash-can text-[10px]"></i>
+                                                            </button>
+                                                        </div>
+                                                    )}
 
                                                     <div className="flex items-center gap-5 mb-8">
                                                         <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-xl ${isLow ? 'bg-rose-100 dark:bg-rose-950 text-rose-500' : 'bg-slate-50 dark:bg-slate-850 text-slate-500 border border-slate-100 dark:border-slate-800'}`}>
@@ -2969,20 +3204,24 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                         </div>
                                                     </div>
 
-                                                    <div className="mt-auto pt-6 border-t border-slate-50 dark:border-slate-800/50 flex gap-3">
-                                                        <button 
-                                                            onClick={() => handleRestock(10)}
-                                                            className="flex-1 h-12 rounded-2xl border border-slate-105 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-300 font-black uppercase text-[8px] sm:text-[9px] tracking-widest hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
-                                                        >
-                                                            +10 {ing.unit}
-                                                        </button>
-                                                        <button 
-                                                            onClick={() => handleRestock(50)}
-                                                            className="flex-1 h-12 bg-slate-900 dark:bg-slate-800 hover:bg-slate-805 text-white rounded-2xl font-black uppercase text-[8px] sm:text-[9px] tracking-widest shadow-lg active:scale-95 transition-all cursor-pointer"
-                                                        >
-                                                            Refuel All
-                                                        </button>
-                                                    </div>
+                                                    {canAdjustInventoryStock && (
+                                                        <div className="mt-auto pt-6 border-t border-slate-50 dark:border-slate-800/50 flex gap-3">
+                                                            <button 
+                                                                onClick={() => handleRestock(10)}
+                                                                disabled={isRestocking}
+                                                                className="flex-1 h-12 rounded-2xl border border-slate-105 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-300 font-black uppercase text-[8px] sm:text-[9px] tracking-widest hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                                                            >
+                                                                +10 {ing.unit}
+                                                            </button>
+                                                            <button 
+                                                                onClick={() => handleRestock(50)}
+                                                                disabled={isRestocking}
+                                                                className="flex-1 h-12 bg-slate-900 dark:bg-slate-800 hover:bg-slate-805 text-white rounded-2xl font-black uppercase text-[8px] sm:text-[9px] tracking-widest shadow-lg active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                                                            >
+                                                                +50 {ing.unit}
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             );
                                         })}
@@ -3191,6 +3430,14 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                 {activeSection === 'ADMIN_MENU' && (
                     <div className="w-full space-y-4 pb-6">
+                         {mockMode && menu.length >= mockMode.entitlements.maxRecords && (
+                             <LimitReachedBanner
+                                 title="Record Limit Reached"
+                                 usageLabel={`${menu.length}/${mockMode.entitlements.maxRecords} records`}
+                                 message={`${mockMode.tenantName} is on the Basic plan (max ${mockMode.entitlements.maxRecords} tenant records). Creating new items is blocked until you upgrade to Pro.`}
+                                 onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                             />
+                         )}
                          {menu.length === 0 ? (
                              <div className="h-full flex flex-col items-center justify-center py-16 px-4 text-center">
                                  <i className="fas fa-book-open text-6xl sm:text-7xl mb-6 text-brand-600/50 dark:text-[#84cc16]/50"></i>
@@ -3225,15 +3472,31 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                     </p>
                                                     <div className="flex flex-wrap items-center gap-2 mt-3">
                                                         <button 
-                                                            disabled={!canManageMenu}
-                                                            onClick={() => onToggleAvailability?.(item.id)}
+                                                            disabled={!canManageMenu || Boolean(togglingMenuMap[`avail_${item.id}`])}
+                                                            onClick={async () => {
+                                                                if (!onToggleAvailability || togglingMenuMap[`avail_${item.id}`]) return;
+                                                                setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: true }));
+                                                                try {
+                                                                    await onToggleAvailability(item.id);
+                                                                } finally {
+                                                                    setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: false }));
+                                                                }
+                                                            }}
                                                             className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isAvailable ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-600' : 'bg-slate-200 dark:bg-[#13211a] text-slate-700 dark:text-slate-300 border-slate-300 dark:border-[#334b3f]'}`}
                                                         >
                                                             {isAvailable ? 'Active' : 'Off-Line'}
                                                         </button>
                                                         <button 
-                                                            disabled={!canManageMenu}
-                                                            onClick={() => onToggleGuestVisibility?.(item.id)}
+                                                            disabled={!canManageMenu || Boolean(togglingMenuMap[`vis_${item.id}`])}
+                                                            onClick={async () => {
+                                                                if (!onToggleGuestVisibility || togglingMenuMap[`vis_${item.id}`]) return;
+                                                                setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: true }));
+                                                                try {
+                                                                    await onToggleGuestVisibility(item.id);
+                                                                } finally {
+                                                                    setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: false }));
+                                                                }
+                                                            }}
                                                             className={`w-9 h-9 flex items-center justify-center rounded-lg border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${item.visible_to_guest ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-500' : 'bg-slate-100 dark:bg-[#13211a] text-slate-700 dark:text-slate-300 border-slate-300 dark:border-[#334b3f]'}`}
                                                             title={item.visible_to_guest ? "Visible to Guests" : "Hidden from Guests"}
                                                         >
@@ -3252,7 +3515,15 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             <p className="text-xs font-medium text-slate-600 dark:text-slate-300 line-clamp-2 mb-4 leading-relaxed">{item.description}</p>
                                             <div className="mt-auto pt-3 border-t border-slate-200 dark:border-[#263830] flex justify-between items-center">
                                                 <span className="text-xl font-black text-slate-900 dark:text-white tracking-tight tabular-nums">${item.price.toFixed(2)}</span>
-                                                <button className="text-[11px] font-bold uppercase text-brand-700 dark:text-[#84cc16] hover:underline transition-colors cursor-pointer">Edit Entity</button>
+                                                {canManageMenu && onUpdateMenuItem && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openEditMenuItem(item)}
+                                                        className="text-[11px] font-bold uppercase text-brand-700 dark:text-[#84cc16] hover:underline transition-colors cursor-pointer"
+                                                    >
+                                                        Edit Entity
+                                                    </button>
+                                                )}
                                             </div>
                                         </div>
                                     );
@@ -3264,6 +3535,91 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                 {activeSection === 'ADMIN_SALES' && (
                     <div className="w-full flex flex-col gap-4 animate-in fade-in duration-300 pb-6">
+                        {mockMode && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-[#0e1b14] border border-border">
+                                <div>
+                                    <p className="text-[10px] font-bold uppercase tracking-widest text-brand-700 dark:text-[#84cc16]">
+                                        {mockMode.tenantName} · {mockMode.activeTier.toUpperCase()} Dashboard
+                                    </p>
+                                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                                        {mockMode.entitlements.allowAdvancedAnalytics
+                                            ? 'Full Advanced Analytics, AI insights, and CSV exports unlocked.'
+                                            : 'Read-only summary view only. Export, KPI charts, and AI analytics require Pro.'}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={!mockMode.entitlements.allowDataExport}
+                                    onClick={() => {
+                                        if (!mockMode.entitlements.allowDataExport) return;
+                                        exportTenantRecordsCsv(mockMode.tenantName, menu, orders);
+                                    }}
+                                    title={mockMode.entitlements.allowDataExport ? 'Export tenant records and orders as CSV' : 'CSV Export requires Pro plan'}
+                                    className={`h-9 px-3.5 rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 border whitespace-nowrap ${
+                                        mockMode.entitlements.allowDataExport
+                                            ? 'bg-brand-600 hover:bg-brand-700 border-brand-600 text-white cursor-pointer'
+                                            : 'bg-slate-100 dark:bg-[#13211a] border-border text-slate-400 cursor-not-allowed'
+                                    }`}
+                                >
+                                    <i className={`fas ${mockMode.entitlements.allowDataExport ? 'fa-file-csv' : 'fa-lock'}`}></i>
+                                    {mockMode.entitlements.allowDataExport ? 'Export CSV' : 'Export CSV (Pro)'}
+                                </button>
+                            </div>
+                        )}
+
+                        {mockMode && !mockMode.entitlements.allowAdvancedAnalytics ? (
+                            <div className="space-y-4">
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                    <div className="p-5 rounded-2xl bg-white dark:bg-[#0e1b14] border border-border">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Gross Revenue</p>
+                                        <p className="text-2xl font-mono font-black text-slate-900 dark:text-white mt-1">${revenue.toFixed(2)}</p>
+                                    </div>
+                                    <div className="p-5 rounded-2xl bg-white dark:bg-[#0e1b14] border border-border">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Orders</p>
+                                        <p className="text-2xl font-mono font-black text-slate-900 dark:text-white mt-1">{orders.length}</p>
+                                    </div>
+                                    <div className="p-5 rounded-2xl bg-white dark:bg-[#0e1b14] border border-border">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Menu Records</p>
+                                        <p className="text-2xl font-mono font-black text-slate-900 dark:text-white mt-1">
+                                            {menu.length} / {Number.isFinite(mockMode.entitlements.maxRecords) ? mockMode.entitlements.maxRecords : '∞'}
+                                        </p>
+                                    </div>
+                                    <div className="p-5 rounded-2xl bg-white dark:bg-[#0e1b14] border border-border">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Active Users</p>
+                                        <p className="text-2xl font-mono font-black text-slate-900 dark:text-white mt-1">
+                                            {mockMode.activeUserCount} / {Number.isFinite(mockMode.entitlements.maxUsers) ? mockMode.entitlements.maxUsers : '∞'}
+                                        </p>
+                                    </div>
+                                </div>
+                                <UpgradeToProView
+                                    featureName="Advanced Analytics & KPI Reporting"
+                                    description="Interactive revenue charts, income statements, balance sheets, food cost engine, and CSV/Excel exports are locked on the Basic plan."
+                                    tenantName={mockMode.tenantName}
+                                    onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                                />
+                                <MockAiAnalyticsPanel
+                                    tenantName={mockMode.tenantName}
+                                    isAllowed={false}
+                                    summary={null}
+                                    history={[]}
+                                    onAsk={mockMode.onAskAi}
+                                    onClear={mockMode.onClearAi}
+                                    onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                                />
+                            </div>
+                        ) : (
+                        <>
+                        {mockMode && (
+                            <MockAiAnalyticsPanel
+                                tenantName={mockMode.tenantName}
+                                isAllowed={mockMode.entitlements.allowAiAnalytics}
+                                summary={mockMode.aiSummary}
+                                history={mockMode.aiHistory}
+                                onAsk={mockMode.onAskAi}
+                                onClear={mockMode.onClearAi}
+                                onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                            />
+                        )}
                         {/* Elegant Performance & Ledger Tab Toggle Rail */}
                         <div className="flex bg-slate-100 dark:bg-slate-900 border border-slate-205 dark:border-slate-800 p-1.5 rounded-[2rem] w-full shrink-0 flex-wrap gap-1">
                             {[
@@ -5224,11 +5580,22 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 </div>
                             </div>
                         )}
+                        </>
+                        )}
                     </div>
                 )}
 
                 {activeSection === 'ADMIN_AUDIT' && canViewAuditTrail && (
                     <div className="w-full space-y-4 pb-6">
+                        {mockMode && !mockMode.entitlements.allowAuditLogs ? (
+                            <UpgradeToProView
+                                featureName="Audit Logs & Activity History"
+                                description="Immutable system activity logs, security audit trails, and compliance export history require the Pro plan."
+                                tenantName={mockMode.tenantName}
+                                onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                            />
+                        ) : (
+                        <>
                         {/* OVERVIEW STATS CARDS */}
                         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
                             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-6 rounded-3xl shadow-sm flex flex-col justify-between">
@@ -5512,6 +5879,8 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 </div>
                             )}
                         </div>
+                        </>
+                        )}
                     </div>
                 )}
 
@@ -5851,7 +6220,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                 isOpen={isDigitizationModalOpen} 
                 onClose={() => setIsDigitizationModalOpen(false)} 
                 categories={categories} 
-                onInjest={(items) => onAddMenuItems?.(items)}
+                onInjest={async (items) => await onAddMenuItems?.(items)}
                 organizationId={organizationId}
             />
             <ConfirmationModal 
@@ -5860,6 +6229,18 @@ const AdminView: React.FC<AdminViewProps> = ({
                 onConfirm={() => { if (roleToDelete) onDeleteRole?.(roleToDelete); setRoleToDelete(null); }} 
                 title="Decommission Role?" 
                 message="This will immediately revoke access for any users currently mapped to this authority protocol. This action is immutable." 
+            />
+            <ConfirmationModal 
+                isOpen={!!ingredientToDelete} 
+                onClose={() => setIngredientToDelete(null)} 
+                onConfirm={() => {
+                    if (ingredientToDelete) {
+                        void handleDeleteIngredient(ingredientToDelete.id, ingredientToDelete.name);
+                    }
+                    setIngredientToDelete(null);
+                }} 
+                title="Delete Stock Item?" 
+                message={`Remove "${ingredientToDelete?.name || ''}" from active inventory tracking? Historical records remain preserved.`} 
             />
 
             {/* Low Stock Alerts Quick-view Modal */}
@@ -5905,8 +6286,15 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             const standardLevel = 50;
                                             const hasTask = taskedIngredients[ing.id];
 
-                                            const handleRestockOne = () => {
-                                                if (onUpdateIngredient) onUpdateIngredient(ing.id, { stock: standardLevel });
+                                            const isRestockingOne = Boolean(restockingMap[ing.id]);
+                                            const handleRestockOne = async () => {
+                                                if (!canAdjustInventoryStock || isRestockingOne || !onUpdateIngredient) return;
+                                                setRestockingMap(prev => ({ ...prev, [ing.id]: true }));
+                                                try {
+                                                    await onUpdateIngredient(ing.id, { stock: standardLevel });
+                                                } finally {
+                                                    setRestockingMap(prev => ({ ...prev, [ing.id]: false }));
+                                                }
                                             };
 
                                             const handleCreateTask = () => {
@@ -5943,12 +6331,15 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                         >
                                                             {hasTask ? 'Task Ordered ✓' : 'Create Task'}
                                                         </button>
-                                                        <button 
-                                                            onClick={handleRestockOne}
-                                                            className="h-10 px-4 bg-[#0e1a13] dark:bg-brand-600 hover:bg-brand-700 dark:hover:bg-brand-500 text-white rounded-xl border border-[#0e1a13] dark:border-brand-500 font-bold uppercase text-[10px] tracking-wider transition-all active:scale-95 cursor-pointer"
-                                                        >
-                                                            Restock
-                                                        </button>
+                                                        {canAdjustInventoryStock && (
+                                                            <button 
+                                                                onClick={handleRestockOne}
+                                                                disabled={isRestockingOne || isRefuelingAll}
+                                                                className="h-10 px-4 bg-[#0e1a13] dark:bg-brand-600 hover:bg-brand-700 dark:hover:bg-brand-500 text-white rounded-xl border border-[#0e1a13] dark:border-brand-500 font-bold uppercase text-[10px] tracking-wider transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                                                            >
+                                                                {isRestockingOne ? 'Saving...' : 'Restock'}
+                                                            </button>
+                                                        )}
                                                     </div>
                                                 </div>
                                             );
@@ -5958,17 +6349,24 @@ const AdminView: React.FC<AdminViewProps> = ({
                             )}
                         </div>
 
-                        {criticalIngredients.length > 0 && (
+                        {criticalIngredients.length > 0 && canAdjustInventoryStock && (
                             <footer className="px-5 sm:px-8 py-4 sm:py-5 border-t border-slate-200 dark:border-[#263830] bg-slate-50 dark:bg-[#13211a] flex justify-end gap-3 shrink-0">
                                 <button 
-                                    onClick={() => {
-                                        criticalIngredients.forEach(p => {
-                                            if (onUpdateIngredient) onUpdateIngredient(p.id, { stock: 50 });
-                                        });
+                                    disabled={isRefuelingAll}
+                                    onClick={async () => {
+                                        if (isRefuelingAll || !onUpdateIngredient) return;
+                                        setIsRefuelingAll(true);
+                                        try {
+                                            for (const p of criticalIngredients) {
+                                                await onUpdateIngredient(p.id, { stock: 50 });
+                                            }
+                                        } finally {
+                                            setIsRefuelingAll(false);
+                                        }
                                     }}
-                                    className="h-11 px-5 bg-rose-700 hover:bg-rose-800 text-white font-bold uppercase text-xs tracking-wider rounded-xl shadow-sm active:scale-95 transition-all cursor-pointer"
+                                    className="h-11 px-5 bg-rose-700 hover:bg-rose-800 text-white font-bold uppercase text-xs tracking-wider rounded-xl shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                                 >
-                                    Refuel All Critical Items
+                                    {isRefuelingAll ? 'Refueling...' : 'Refuel All Critical Items'}
                                 </button>
                             </footer>
                         )}
@@ -6019,6 +6417,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                     <input 
                                         type="number" 
                                         min="0"
+                                        step="any"
                                         required
                                         value={ingredientForm.stock}
                                         onChange={e => setIngredientForm(prev => ({ ...prev, stock: Number(e.target.value) }))}
@@ -6045,16 +6444,18 @@ const AdminView: React.FC<AdminViewProps> = ({
                         <footer className="px-4 sm:px-6 py-3 border-t border-border bg-slate-50 dark:bg-slate-900/50 flex justify-end gap-2 shrink-0">
                             <button 
                                 type="button"
+                                disabled={isSavingIngredient}
                                 onClick={() => setIsIngredientModalOpen(false)}
-                                className="h-12 px-6 border-2 border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-black uppercase text-[10px] tracking-widest rounded-2xl active:scale-95 transition-all cursor-pointer"
+                                className="h-12 px-6 border-2 border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-black uppercase text-[10px] tracking-widest rounded-2xl active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                             >
                                 Cancel
                             </button>
                             <button 
                                 type="submit"
-                                className="h-12 px-6 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-black uppercase text-[10px] tracking-widest rounded-2xl shadow-glow active:scale-95 transition-all cursor-pointer"
+                                disabled={isSavingIngredient}
+                                className="h-12 px-6 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-black uppercase text-[10px] tracking-widest rounded-2xl shadow-glow active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                             >
-                                Save Protocol
+                                {isSavingIngredient ? 'Saving...' : 'Save Protocol'}
                             </button>
                         </footer>
                     </form>
@@ -6193,8 +6594,135 @@ const AdminView: React.FC<AdminViewProps> = ({
                 </div>
             )}
 
+            {/* Edit Menu Item Modal */}
+            {editingMenuItem && (
+                <div className="fixed inset-0 z-[650] flex items-center justify-center p-4 sm:p-6">
+                    <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" onClick={() => !isSavingMenuItem && setEditingMenuItem(null)}></div>
+                    <form onSubmit={handleSaveMenuItemForm} className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-lg relative z-10 overflow-hidden border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white">
+                        <header className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
+                            <div>
+                                <h3 className="text-lg font-black uppercase tracking-tight">Edit Menu Item</h3>
+                                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Update catalogue entry details and pricing</p>
+                            </div>
+                            <button type="button" onClick={() => setEditingMenuItem(null)} disabled={isSavingMenuItem} className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                                <i className="fas fa-times"></i>
+                            </button>
+                        </header>
+                        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+                            {menuItemFormError && (
+                                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs font-bold">
+                                    {menuItemFormError}
+                                </div>
+                            )}
+                            <div className="space-y-1">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Name *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={menuItemForm.name}
+                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, name: e.target.value }))}
+                                    className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold focus:outline-none focus:border-brand-600"
+                                />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Category</label>
+                                    <select
+                                        value={menuItemForm.categoryId}
+                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, categoryId: e.target.value }))}
+                                        className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold focus:outline-none focus:border-brand-600"
+                                    >
+                                        {categories.map(cat => (
+                                            <option key={cat.id} value={cat.id}>{cat.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Price ($) *</label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        required
+                                        value={menuItemForm.price}
+                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, price: e.target.value }))}
+                                        className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold tabular-nums focus:outline-none focus:border-brand-600"
+                                    />
+                                </div>
+                            </div>
+                            <div className="space-y-1">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Description</label>
+                                <textarea
+                                    rows={3}
+                                    value={menuItemForm.description}
+                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, description: e.target.value }))}
+                                    className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium focus:outline-none focus:border-brand-600 resize-none"
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Image URL</label>
+                                <input
+                                    type="text"
+                                    value={menuItemForm.image}
+                                    onChange={(e) => setMenuItemForm(prev => ({ ...prev, image: e.target.value }))}
+                                    className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono focus:outline-none focus:border-brand-600"
+                                />
+                            </div>
+                            <div className="flex flex-wrap gap-6 pt-2">
+                                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={menuItemForm.available}
+                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, available: e.target.checked }))}
+                                        className="rounded"
+                                    />
+                                    Available for ordering
+                                </label>
+                                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={menuItemForm.visible_to_guest}
+                                        onChange={(e) => setMenuItemForm(prev => ({ ...prev, visible_to_guest: e.target.checked }))}
+                                        className="rounded"
+                                    />
+                                    Visible to QR guests
+                                </label>
+                            </div>
+                        </div>
+                        <footer className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/50">
+                            <button type="button" onClick={() => setEditingMenuItem(null)} disabled={isSavingMenuItem} className="h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold uppercase cursor-pointer">
+                                Cancel
+                            </button>
+                            <button type="submit" disabled={isSavingMenuItem} className="h-10 px-5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold uppercase cursor-pointer disabled:opacity-60">
+                                {isSavingMenuItem ? 'Saving...' : 'Save Changes'}
+                            </button>
+                        </footer>
+                    </form>
+                </div>
+            )}
+
             {/* Elegant QR Code Generator Modal */}
-            {isQRModalOpen && (
+            {isQRModalOpen && (() => {
+                const activeQrTargetId =
+                    qrTargetType === 'ITEM' ? qrSelectedItemId :
+                    qrTargetType === 'CATEGORY' ? qrSelectedCategoryId :
+                    qrSelectedTableId;
+                const urlBase = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+                const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
+                const finalQrUrl = activeQrTargetId
+                    ? (qrTargetType === 'ITEM'
+                        ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}`
+                        : qrTargetType === 'CATEGORY'
+                        ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
+                        : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`)
+                    : '';
+                const entityDisplayName = qrTargetType === 'ITEM'
+                    ? (menu.find(m => m.id === qrSelectedItemId)?.name || 'Select Menu Item')
+                    : qrTargetType === 'CATEGORY'
+                    ? (categories.find(c => c.id === qrSelectedCategoryId)?.name || 'Select Category')
+                    : `Table ${tables.find(t => t.id === qrSelectedTableId)?.number || 'Select Table'}`;
+
+                return (
                 <div className="fixed inset-0 z-[600] flex items-center justify-center p-4 sm:p-8 animate-in fade-in duration-300 text-slate-900 dark:text-white">
                     <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-md" onClick={() => setIsQRModalOpen(false)}></div>
                     <div className="bg-white dark:bg-slate-900 rounded-[3rem] shadow-2xl w-full max-w-4xl relative z-10 flex flex-col h-[85vh] overflow-hidden border border-slate-100 dark:border-white/10 animate-in zoom-in-95 duration-300">
@@ -6220,6 +6748,12 @@ const AdminView: React.FC<AdminViewProps> = ({
                         <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 custom-scrollbar dark:bg-slate-950/20">
                             {/* Left Side: Configuration Controls */}
                             <div className="md:col-span-7 flex flex-col gap-6 text-left">
+                                {!organizationId && (
+                                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 text-xs font-bold">
+                                        Warning: Organization ID is missing. QR links generated right now will omit the tenant parameter.
+                                    </div>
+                                )}
+
                                 {/* Destination Selector */}
                                 <div className="space-y-3">
                                     <h4 className="text-[11px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider">QR Code Destination</h4>
@@ -6228,6 +6762,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             type="button"
                                             onClick={() => {
                                                 setQrTargetType('ITEM');
+                                                setQrCopyError(null);
                                                 if (!qrSelectedItemId && menu.length > 0) {
                                                     setQrSelectedItemId(menu[0].id);
                                                 }
@@ -6241,6 +6776,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             type="button"
                                             onClick={() => {
                                                 setQrTargetType('CATEGORY');
+                                                setQrCopyError(null);
                                                 if (!qrSelectedCategoryId && categories.length > 0) {
                                                     setQrSelectedCategoryId(categories[0].id);
                                                 }
@@ -6254,6 +6790,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             type="button"
                                             onClick={() => {
                                                 setQrTargetType('TABLE');
+                                                setQrCopyError(null);
                                                 if (!qrSelectedTableId && tables.length > 0) {
                                                     setQrSelectedTableId(tables[0].id);
                                                 }
@@ -6277,6 +6814,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             onChange={(e) => setQrSelectedItemId(e.target.value)}
                                             className="w-full h-12 bg-slate-50 dark:bg-slate-950/55 border border-slate-200 dark:border-slate-800 rounded-xl px-4 text-xs font-bold text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500/20"
                                         >
+                                            {menu.length === 0 && <option value="">No menu items available</option>}
                                             {menu.map(item => (
                                                 <option key={item.id} value={item.id}>
                                                     {item.name} (${item.price.toFixed(2)})
@@ -6289,6 +6827,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             onChange={(e) => setQrSelectedCategoryId(e.target.value)}
                                             className="w-full h-12 bg-slate-50 dark:bg-slate-950/55 border border-slate-200 dark:border-slate-800 rounded-xl px-4 text-xs font-bold text-slate-955 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500/20"
                                         >
+                                            {categories.length === 0 && <option value="">No categories available</option>}
                                             {categories.map(cat => (
                                                 <option key={cat.id} value={cat.id}>
                                                     {cat.name} Category
@@ -6301,6 +6840,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             onChange={(e) => setQrSelectedTableId(e.target.value)}
                                             className="w-full h-12 bg-slate-50 dark:bg-slate-950/55 border border-slate-200 dark:border-slate-800 rounded-xl px-4 text-xs font-bold text-slate-955 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500/20"
                                         >
+                                            {tables.length === 0 && <option value="">No tables available</option>}
                                             {tables.map(table => (
                                                 <option key={table.id} value={table.id}>
                                                     Table {table.number} (Cap: {table.capacity})
@@ -6341,40 +6881,33 @@ const AdminView: React.FC<AdminViewProps> = ({
                                         <input
                                             type="text"
                                             readOnly
-                                            value={(() => {
-                                                if (typeof window === 'undefined') return '';
-                                                const urlBase = window.location.origin + window.location.pathname;
-                                                const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
-                                                return qrTargetType === 'ITEM' 
-                                                    ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}` 
-                                                    : qrTargetType === 'CATEGORY'
-                                                    ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
-                                                    : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`;
-                                            })()}
+                                            value={finalQrUrl}
+                                            placeholder="Select a valid target to generate a QR link"
                                             className="flex-1 h-12 bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 rounded-xl px-4 text-xs font-mono font-bold text-slate-500 focus:outline-none"
                                         />
                                         <button
                                             type="button"
-                                            onClick={() => {
-                                                if (typeof window === 'undefined') return;
-                                                const urlBase = window.location.origin + window.location.pathname;
-                                                const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
-                                                const linkUrl = qrTargetType === 'ITEM' 
-                                                    ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}` 
-                                                    : qrTargetType === 'CATEGORY'
-                                                    ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
-                                                    : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`;
-                                                    
-                                                navigator.clipboard.writeText(linkUrl);
-                                                setQrCopied(true);
-                                                setTimeout(() => setQrCopied(false), 2000);
+                                            disabled={!finalQrUrl}
+                                            onClick={async () => {
+                                                if (!finalQrUrl) return;
+                                                setQrCopyError(null);
+                                                try {
+                                                    await navigator.clipboard.writeText(finalQrUrl);
+                                                    setQrCopied(true);
+                                                    setTimeout(() => setQrCopied(false), 2000);
+                                                } catch {
+                                                    setQrCopyError('Clipboard access blocked. Please select and copy the link manually.');
+                                                }
                                             }}
-                                            className={`h-12 px-6 rounded-xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest transition-all cursor-pointer ${qrCopied ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300'}`}
+                                            className={`h-12 px-6 rounded-xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${qrCopied ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300'}`}
                                         >
                                             <i className={`fas ${qrCopied ? 'fa-check' : 'fa-copy'}`}></i>
                                             {qrCopied ? 'Copied' : 'Copy'}
                                         </button>
                                     </div>
+                                    {qrCopyError && (
+                                        <p className="text-xs font-bold text-rose-600 dark:text-rose-400">{qrCopyError}</p>
+                                    )}
                                 </div>
                             </div>
 
@@ -6389,32 +6922,24 @@ const AdminView: React.FC<AdminViewProps> = ({
                                         Scan Mobile Menu
                                     </div>
                                     
-                                    {/* QR Code Graphic Frame */}
-                                    <div className="bg-white p-4 border border-slate-105 rounded-2xl shadow-inner mb-6 flex items-center justify-center">
-                                        <img 
-                                            src={`https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent((() => {
-                                                const urlBase = `${window.location.origin}${window.location.pathname}`;
-                                                const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
-                                                return qrTargetType === 'ITEM'
-                                                    ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}`
-                                                    : qrTargetType === 'CATEGORY'
-                                                    ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
-                                                    : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`;
-                                            })())}&color=${qrColor.replace('#', '')}&bgcolor=ffffff`} 
-                                            alt="" 
-                                            className="w-40 h-40 object-contain block"
-                                            referrerPolicy="no-referrer"
-                                        />
+                                    {/* Local SVG QR Code Graphic Frame */}
+                                    <div ref={qrPreviewRef} className="bg-white p-4 border border-slate-105 rounded-2xl shadow-inner mb-6 flex items-center justify-center w-[192px] h-[192px]">
+                                        {finalQrUrl ? (
+                                            <QRCodeSVG
+                                                value={finalQrUrl}
+                                                size={160}
+                                                fgColor={qrColor}
+                                                bgColor="#ffffff"
+                                                level="M"
+                                            />
+                                        ) : (
+                                            <span className="text-xs font-bold text-slate-400 text-center">Select a valid target</span>
+                                        )}
                                     </div>
 
                                     {/* Captioned item specifications */}
                                     <div className="font-extrabold text-[#0c0a09] dark:text-white uppercase tracking-tight leading-tight text-sm line-clamp-1 mb-1">
-                                        {qrTargetType === 'ITEM' 
-                                            ? (menu.find(m => m.id === qrSelectedItemId)?.name || 'Select Menu Item') 
-                                            : qrTargetType === 'CATEGORY'
-                                            ? (categories.find(c => c.id === qrSelectedCategoryId)?.name || 'Select Category')
-                                            : `Table ${tables.find(t => t.id === qrSelectedTableId)?.number || 'Select Table'}`
-                                        }
+                                        {entityDisplayName}
                                     </div>
                                     <div className="text-[8px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest">
                                         {qrTargetType === 'ITEM' ? 'Direct Selection Link' : qrTargetType === 'CATEGORY' ? 'Menu Category Section' : 'Direct Dining Station Link'}
@@ -6425,60 +6950,69 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 <div className="w-full grid grid-cols-2 gap-4 max-w-[280px]">
                                     <button
                                         type="button"
-                                        onClick={async () => {
-                                            if (typeof window === 'undefined') return;
-                                            const urlBase = window.location.origin + window.location.pathname;
-                                            const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
-                                            const finalUrl = qrTargetType === 'ITEM' 
-                                                ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}` 
+                                        disabled={!finalQrUrl}
+                                        onClick={() => {
+                                            if (!finalQrUrl) return;
+                                            const svgEl = qrPreviewRef.current?.querySelector('svg');
+                                            if (!svgEl) return;
+                                            const dlName = qrTargetType === 'ITEM'
+                                                ? `QR_item_${qrSelectedItemId}`
                                                 : qrTargetType === 'CATEGORY'
-                                                ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
-                                                : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`;
-                                            const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(finalUrl)}&color=${qrColor.replace('#', '')}&bgcolor=ffffff`;
-                                            const dlName = qrTargetType === 'ITEM' 
-                                                ? `QR_item_${qrSelectedItemId}` 
-                                                : qrTargetType === 'CATEGORY' 
-                                                ? `QR_category_${qrSelectedCategoryId}` 
+                                                ? `QR_category_${qrSelectedCategoryId}`
                                                 : `QR_table_${qrSelectedTableId}`;
                                             try {
-                                                const response = await fetch(qrImageUrl);
-                                                const blob = await response.blob();
-                                                const dlUrl = window.URL.createObjectURL(blob);
-                                                const link = document.createElement('a');
-                                                link.href = dlUrl;
-                                                link.download = `${dlName}.png`;
-                                                document.body.appendChild(link);
-                                                link.click();
-                                                document.body.removeChild(link);
-                                                window.URL.revokeObjectURL(dlUrl);
+                                                const serialized = new XMLSerializer().serializeToString(svgEl);
+                                                const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+                                                const svgUrl = URL.createObjectURL(svgBlob);
+                                                const img = new Image();
+                                                img.onload = () => {
+                                                    const canvas = document.createElement('canvas');
+                                                    canvas.width = 600;
+                                                    canvas.height = 600;
+                                                    const ctx = canvas.getContext('2d');
+                                                    if (ctx) {
+                                                        ctx.fillStyle = '#ffffff';
+                                                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                                                        ctx.drawImage(img, 40, 40, 520, 520);
+                                                        canvas.toBlob((pngBlob) => {
+                                                            if (pngBlob) {
+                                                                const dlUrl = URL.createObjectURL(pngBlob);
+                                                                const link = document.createElement('a');
+                                                                link.href = dlUrl;
+                                                                link.download = `${dlName}.png`;
+                                                                document.body.appendChild(link);
+                                                                link.click();
+                                                                document.body.removeChild(link);
+                                                                URL.revokeObjectURL(dlUrl);
+                                                            }
+                                                            URL.revokeObjectURL(svgUrl);
+                                                        }, 'image/png');
+                                                    } else {
+                                                        URL.revokeObjectURL(svgUrl);
+                                                    }
+                                                };
+                                                img.onerror = () => {
+                                                    URL.revokeObjectURL(svgUrl);
+                                                    setQrCopyError('Failed to export QR code PNG.');
+                                                };
+                                                img.src = svgUrl;
                                             } catch {
-                                                const fallbackLink = document.createElement('a');
-                                                fallbackLink.href = qrImageUrl;
-                                                fallbackLink.download = `${dlName}.png`;
-                                                fallbackLink.rel = 'noopener noreferrer';
-                                                fallbackLink.style.display = 'none';
-                                                document.body.appendChild(fallbackLink);
-                                                fallbackLink.click();
-                                                document.body.removeChild(fallbackLink);
+                                                setQrCopyError('Failed to export QR code PNG.');
                                             }
                                         }}
-                                        className="h-12 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest cursor-pointer shadow-indigo"
+                                        className="h-12 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest cursor-pointer shadow-indigo disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <i className="fas fa-file-arrow-down"></i>
                                         Save PNG
                                     </button>
                                     <button
                                         type="button"
+                                        disabled={!finalQrUrl}
                                         onClick={() => {
-                                            if (typeof window === 'undefined') return;
-                                            const urlBase = window.location.origin + window.location.pathname;
-                                            const orgSuffix = organizationId ? `&org=${encodeURIComponent(organizationId)}` : '';
-                                            const finalUrl = qrTargetType === 'ITEM' 
-                                                ? `${urlBase}?item=${encodeURIComponent(qrSelectedItemId)}${orgSuffix}` 
-                                                : qrTargetType === 'CATEGORY'
-                                                ? `${urlBase}?category=${encodeURIComponent(qrSelectedCategoryId)}${orgSuffix}`
-                                                : `${urlBase}?table=${encodeURIComponent(qrSelectedTableId)}${orgSuffix}`;
-                                            const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(finalUrl)}&color=${qrColor.replace('#', '')}&bgcolor=ffffff`;
+                                            if (!finalQrUrl) return;
+                                            const svgEl = qrPreviewRef.current?.querySelector('svg');
+                                            if (!svgEl) return;
+                                            const svgMarkup = new XMLSerializer().serializeToString(svgEl);
                                             const escHtml = (val: string) =>
                                                 String(val)
                                                     .replace(/&/g, '&amp;')
@@ -6486,12 +7020,6 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                     .replace(/>/g, '&gt;')
                                                     .replace(/"/g, '&quot;')
                                                     .replace(/'/g, '&#39;');
-                                            
-                                            const entityName = qrTargetType === 'ITEM' 
-                                                ? (menu.find(m => m.id === qrSelectedItemId)?.name || 'Menu Item')
-                                                : qrTargetType === 'CATEGORY'
-                                                ? (categories.find(c => c.id === qrSelectedCategoryId)?.name || 'Category')
-                                                : `Table ${tables.find(t => t.id === qrSelectedTableId)?.number || 'Dining Station'}`;
                                             const subtitleText = qrTargetType === 'ITEM'
                                                 ? 'Direct Menu Selection'
                                                 : qrTargetType === 'CATEGORY'
@@ -6507,82 +7035,25 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             printFrame.srcdoc = `
                                                 <html>
                                                 <head>
-                                                    <title>Print QR Code - ${escHtml(entityName)}</title>
+                                                    <title>Print QR Code - ${escHtml(entityDisplayName)}</title>
                                                     <style>
-                                                        body {
-                                                            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-                                                            display: flex;
-                                                            flex-direction: column;
-                                                            align-items: center;
-                                                            justify-content: center;
-                                                            min-height: 100vh;
-                                                            margin: 0;
-                                                            padding: 40px;
-                                                            background-color: #ffffff;
-                                                            color: #0c0a09;
-                                                        }
-                                                        .card {
-                                                            border: 3px solid #000000;
-                                                            border-radius: 40px;
-                                                            padding: 60px;
-                                                            text-align: center;
-                                                            max-width: 420px;
-                                                        }
-                                                        .logo {
-                                                            font-size: 24px;
-                                                            font-weight: 900;
-                                                            text-transform: uppercase;
-                                                            letter-spacing: 0.1em;
-                                                            margin-bottom: 20px;
-                                                        }
-                                                        .tagline {
-                                                            font-size: 14px;
-                                                            font-weight: 700;
-                                                            letter-spacing: 0.25em;
-                                                            color: #64748b;
-                                                            text-transform: uppercase;
-                                                            margin-bottom: 40px;
-                                                        }
-                                                        .qr-container {
-                                                            background: white;
-                                                            border: 2px solid #f1f5f9;
-                                                            border-radius: 24px;
-                                                            padding: 24px;
-                                                            display: inline-block;
-                                                            margin-bottom: 40px;
-                                                        }
-                                                        img {
-                                                            display: block;
-                                                            width: 250px;
-                                                            height: 250px;
-                                                        }
-                                                        .title {
-                                                            font-size: 22px;
-                                                            font-weight: 900;
-                                                            text-transform: uppercase;
-                                                            margin-bottom: 10px;
-                                                        }
-                                                        .description {
-                                                            font-size: 12px;
-                                                            font-weight: 500;
-                                                            color: #94a3b8;
-                                                            text-transform: uppercase;
-                                                            letter-spacing: 0.1em;
-                                                        }
-                                                        @media print {
-                                                            body { padding: 0; }
-                                                            .card { border: none; }
-                                                        }
+                                                        body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 40px; background-color: #ffffff; color: #0c0a09; }
+                                                        .card { border: 3px solid #000000; border-radius: 40px; padding: 60px; text-align: center; max-width: 420px; }
+                                                        .logo { font-size: 24px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 20px; }
+                                                        .tagline { font-size: 14px; font-weight: 700; letter-spacing: 0.25em; color: #64748b; text-transform: uppercase; margin-bottom: 40px; }
+                                                        .qr-container { background: white; border: 2px solid #f1f5f9; border-radius: 24px; padding: 24px; display: inline-block; margin-bottom: 40px; }
+                                                        .qr-container svg { display: block; width: 250px; height: 250px; }
+                                                        .title { font-size: 22px; font-weight: 900; text-transform: uppercase; margin-bottom: 10px; }
+                                                        .description { font-size: 12px; font-weight: 500; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em; }
+                                                        @media print { body { padding: 0; } .card { border: none; } }
                                                     </style>
                                                 </head>
                                                 <body>
                                                     <div class="card">
                                                         <div class="logo">${escHtml(RESTAURANT_NAME)}</div>
                                                         <div class="tagline">Scan to explore menu on mobile</div>
-                                                        <div class="qr-container">
-                                                            <img src="${escHtml(qrImageUrl)}" alt="QR Code" />
-                                                        </div>
-                                                        <div class="title">${escHtml(entityName)}</div>
+                                                        <div class="qr-container">${svgMarkup}</div>
+                                                        <div class="title">${escHtml(entityDisplayName)}</div>
                                                         <div class="description">${escHtml(subtitleText)}</div>
                                                     </div>
                                                 </body>
@@ -6597,11 +7068,11 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                     setTimeout(() => {
                                                         printFrame.remove();
                                                     }, 2000);
-                                                }, 500);
+                                                }, 250);
                                             };
                                             document.body.appendChild(printFrame);
                                         }}
-                                        className="h-12 bg-slate-900 border border-slate-705 hover:bg-slate-800 text-white rounded-2xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest cursor-pointer shadow-glow"
+                                        className="h-12 bg-slate-900 border border-slate-705 hover:bg-slate-800 text-white rounded-2xl flex items-center justify-center gap-2 text-[10px] font-black uppercase tracking-widest cursor-pointer shadow-glow disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <i className="fas fa-print"></i>
                                         Print Tent
@@ -6621,7 +7092,8 @@ const AdminView: React.FC<AdminViewProps> = ({
                         </footer>
                     </div>
                 </div>
-            )}
+                );
+            })()}
         </div>
     );
 };

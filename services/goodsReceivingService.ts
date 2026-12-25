@@ -21,6 +21,7 @@ export interface ReceiveGoodsOptions {
   receiptNumber: string;
   lineItems: ReceiveLineItemInput[];
   notes?: string;
+  idempotencyKey?: string;
 }
 
 export class GoodsReceivingService {
@@ -34,17 +35,72 @@ export class GoodsReceivingService {
     userId,
     receiptNumber,
     lineItems,
-    notes
+    notes,
+    idempotencyKey
   }: ReceiveGoodsOptions): Promise<string> {
-    
     if (!lineItems || lineItems.length === 0) {
       throw new Error("Cannot receive zero line items.");
     }
 
-    const newReceiptId = doc(collection(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY_RECEIPTS}`)).id;
+    const roundQty = (n: number) => Math.round(n * 10000) / 10000;
+    const roundCurrency = (n: number) => Math.round(n * 100) / 100;
+
+    // Aggregate duplicate inventoryItemId lines and validate quantities up front
+    const aggregatedLinesMap = new Map<string, number>();
+    let totalIncomingQty = 0;
+    for (const line of lineItems) {
+      const qty = Number(line.receivedQuantity);
+      if (!Number.isFinite(qty) || qty < 0) {
+        throw new Error(`Invalid received quantity for item ${line.inventoryItemId}.`);
+      }
+      if (!line.inventoryItemId) {
+        throw new Error("Inventory item ID is required for every receipt line.");
+      }
+      const next = roundQty((aggregatedLinesMap.get(line.inventoryItemId) || 0) + qty);
+      aggregatedLinesMap.set(line.inventoryItemId, next);
+      totalIncomingQty = roundQty(totalIncomingQty + qty);
+    }
+
+    if (totalIncomingQty <= 0) {
+      throw new Error("At least one receipt line must have a quantity greater than zero.");
+    }
+
+    const normalizedLines: ReceiveLineItemInput[] = Array.from(aggregatedLinesMap.entries())
+      .filter(([, qty]) => qty > 0)
+      .map(([inventoryItemId, receivedQuantity]) => ({ inventoryItemId, receivedQuantity }));
+
+    // Fetch prior receipts for this PO so partial deliveries accumulate accurately
+    const priorReceipts = await firestore.inventoryReceipts.executeQuery(organizationId, {
+      where: [{ field: 'purchaseOrderId', operator: '==', value: purchaseOrderId }]
+    });
+    const previouslyReceivedByItem = new Map<string, number>();
+    for (const r of priorReceipts) {
+      if (r.status === 'CANCELLED') continue;
+      for (const rLine of r.lineItems || []) {
+        const prevQty = Number(rLine.receivedQuantity);
+        if (Number.isFinite(prevQty) && prevQty > 0) {
+          previouslyReceivedByItem.set(
+            rLine.inventoryItemId,
+            roundQty((previouslyReceivedByItem.get(rLine.inventoryItemId) || 0) + prevQty)
+          );
+        }
+      }
+    }
+
+    const receiptsColPath = `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY_RECEIPTS}`;
+    const newReceiptId = idempotencyKey && idempotencyKey.trim().length > 0
+      ? idempotencyKey.trim()
+      : doc(collection(db!, receiptsColPath)).id;
     const timestamp = Date.now();
 
     await runTransaction(db!, async (transaction) => {
+      // Idempotency guard inside transaction
+      const receiptRef = doc(db!, receiptsColPath, newReceiptId);
+      const existingReceiptSnap = await transaction.get(receiptRef);
+      if (existingReceiptSnap.exists()) {
+        throw new Error(`Receipt ${newReceiptId} has already been recorded.`);
+      }
+
       // STEP 1: Read PO
       const poRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PURCHASE_ORDERS}`, purchaseOrderId);
       const poSnap = await transaction.get(poRef);
@@ -53,26 +109,20 @@ export class GoodsReceivingService {
       }
       const poDoc = poSnap.data() as PurchaseOrderDoc;
 
-      // STEP 2: Validate status
-      if (poDoc.status === 'RECEIVED' || poDoc.status === 'CANCELLED') {
-        throw new Error(`Cannot receive against PO ${purchaseOrderId} in status ${poDoc.status}.`);
+      // STEP 2: Validate status — only allow receiving approved or partially received POs
+      if (poDoc.status !== 'APPROVED' && poDoc.status !== 'PARTIALLY_RECEIVED') {
+        throw new Error(`Cannot receive against PO ${purchaseOrderId} in status ${poDoc.status}. Only APPROVED or PARTIALLY_RECEIVED POs can be received.`);
       }
 
-      // STEP 3: Read inventory items (Bulk read into a map)
+      // STEP 3: Read inventory items
       const inventoryRefs = new Map<string, any>();
       const inventoryDocs = new Map<string, InventoryItemDoc>();
       
-      for (const inputLine of lineItems) {
-        if (inputLine.receivedQuantity < 0) {
-          throw new Error("Received quantity cannot be negative.");
-        }
-        if (!inventoryRefs.has(inputLine.inventoryItemId)) {
-          const invRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}`, inputLine.inventoryItemId);
-          inventoryRefs.set(inputLine.inventoryItemId, invRef);
-        }
+      for (const inputLine of normalizedLines) {
+        const invRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}`, inputLine.inventoryItemId);
+        inventoryRefs.set(inputLine.inventoryItemId, invRef);
       }
 
-      // Read all inventory refs
       for (const [id, ref] of inventoryRefs.entries()) {
         const invSnap = await transaction.get(ref);
         if (!invSnap.exists() || (invSnap.data() as any).isDeleted) {
@@ -84,15 +134,19 @@ export class GoodsReceivingService {
       // STEP 4: Calculate new stock and build receipt line items
       const receiptLineItems: InventoryReceiptLineItem[] = [];
       let totalReceivedCost = 0;
-      let allItemsFullyReceived = true;
 
-      // We need to keep track of PO quantities previously received vs ordered
-      // For simplicity in this phase, we assume the receipt maps directly to PO lines.
-      // E.g., we look up the PO line item to find unit Cost and ordered quantity.
-      for (const inputLine of lineItems) {
+      for (const inputLine of normalizedLines) {
         const poLine = poDoc.lineItems.find(li => li.inventoryItemId === inputLine.inventoryItemId);
         if (!poLine) {
           throw new Error(`Item ${inputLine.inventoryItemId} is not on purchase order ${purchaseOrderId}.`);
+        }
+
+        const alreadyReceived = previouslyReceivedByItem.get(inputLine.inventoryItemId) || 0;
+        const cumulativeReceived = roundQty(alreadyReceived + inputLine.receivedQuantity);
+        if (cumulativeReceived > poLine.quantity + 0.0001) {
+          throw new Error(
+            `Cannot receive ${inputLine.receivedQuantity} ${poLine.unit} of ${poLine.inventoryItemName}: only ${roundQty(poLine.quantity - alreadyReceived)} ${poLine.unit} remaining on PO.`
+          );
         }
 
         const invDoc = inventoryDocs.get(inputLine.inventoryItemId);
@@ -100,20 +154,14 @@ export class GoodsReceivingService {
           throw new Error(`Missing inventory doc for ${inputLine.inventoryItemId}`);
         }
 
-        // Wait, how do we know what was ALREADY received on this PO if it's partially received?
-        // We'd need to aggregate previous receipts. To keep it contained, we might just mark partially received 
-        // if anything received is less than ordered. Usually you track "remaining" on PO, but since schema doesn't have it, 
-        // we'll compute it strictly based on this receipt's received vs PO's ordered for now, or just look at partial completion in the input.
-        if (inputLine.receivedQuantity < poLine.quantity) {
-          allItemsFullyReceived = false; // short delivery
-        }
+        const rawPrev = Number(invDoc.currentStock ?? 0);
+        const previousStock = Number.isFinite(rawPrev) ? rawPrev : 0;
+        const newStock = roundQty(previousStock + inputLine.receivedQuantity);
+        const varianceQuantity = roundQty(cumulativeReceived - poLine.quantity);
+        const unitCost = Number.isFinite(Number(poLine.unitCost)) ? Number(poLine.unitCost) : 0;
+        const lineCost = roundCurrency(inputLine.receivedQuantity * unitCost);
 
-        const previousStock = invDoc.currentStock || 0;
-        const newStock = previousStock + inputLine.receivedQuantity;
-        const varianceQuantity = inputLine.receivedQuantity - poLine.quantity;
-        const lineCost = inputLine.receivedQuantity * poLine.unitCost;
-
-        totalReceivedCost += lineCost;
+        totalReceivedCost = roundCurrency(totalReceivedCost + lineCost);
 
         receiptLineItems.push({
           inventoryItemId: poLine.inventoryItemId,
@@ -121,30 +169,45 @@ export class GoodsReceivingService {
           unit: poLine.unit,
           orderedQuantity: poLine.quantity,
           receivedQuantity: inputLine.receivedQuantity,
-          unitCost: poLine.unitCost,
+          unitCost,
           lineCost,
           previousStock,
           newStock,
           varianceQuantity
         });
         
-        // STEP 6: Update inventory stock (prep transaction updates)
+        // Update inventory stock
         transaction.update(inventoryRefs.get(inputLine.inventoryItemId), {
           currentStock: newStock,
           updatedAt: timestamp,
           updatedBy: userId
         });
+
+        // Write immutable stockAdjustments audit entry
+        const auditRef = doc(collection(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}/${inputLine.inventoryItemId}/stockAdjustments`));
+        transaction.set(auditRef, {
+          organizationId,
+          previousStock,
+          newStock,
+          adjustmentAmount: inputLine.receivedQuantity,
+          adjustmentReason: `Goods Receipt ${receiptNumber} (PO ${poDoc.poNumber || purchaseOrderId})`,
+          adjustedBy: userId,
+          adjustedAt: timestamp
+        });
       }
 
-      // If there are PO lines not included in this receipt at all, it's partially received.
+      // Check cumulative completion across ALL PO lines
+      let allItemsFullyReceived = true;
       for (const poLine of poDoc.lineItems) {
-        if (!lineItems.find(li => li.inventoryItemId === poLine.inventoryItemId)) {
+        const prior = previouslyReceivedByItem.get(poLine.inventoryItemId) || 0;
+        const current = aggregatedLinesMap.get(poLine.inventoryItemId) || 0;
+        if (roundQty(prior + current) < poLine.quantity - 0.0001) {
           allItemsFullyReceived = false;
+          break;
         }
       }
 
       // STEP 5: Create InventoryReceiptDoc
-      const receiptRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY_RECEIPTS}`, newReceiptId);
       const newReceipt: InventoryReceiptDoc = {
         id: newReceiptId,
         organizationId,
@@ -158,7 +221,7 @@ export class GoodsReceivingService {
         postedAt: timestamp,
         postedBy: userId,
         totalReceivedCost,
-        notes,
+        ...(notes !== undefined && notes !== '' ? { notes } : {}),
         lineItems: receiptLineItems,
         createdAt: timestamp,
         createdBy: userId,
@@ -176,8 +239,6 @@ export class GoodsReceivingService {
         updatedAt: timestamp,
         updatedBy: userId
       });
-
-      // STEP 8: Commit (happens implicitly when transaction block succeeds)
     });
 
     return newReceiptId;

@@ -9,7 +9,7 @@ export class PurchaseOrderWorkflowService {
    * Submit a PO for approval
    */
   static async submitForApproval(organizationId: string, purchaseOrderId: string, userId: string, userRole: string): Promise<void> {
-    if (!['system_admin', 'owner', 'manager'].includes(userRole)) {
+    if (!['system_admin', 'owner', 'manager'].includes(String(userRole || '').toLowerCase())) {
       throw new Error(`Role ${userRole} is not authorized to submit purchase orders.`);
     }
 
@@ -17,13 +17,16 @@ export class PurchaseOrderWorkflowService {
     await runTransaction(db!, async (transaction) => {
       const poRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PURCHASE_ORDERS}`, purchaseOrderId);
       const poSnap = await transaction.get(poRef);
-      if (!poSnap.exists()) {
+      if (!poSnap.exists() || (poSnap.data() as any).isDeleted) {
         throw new Error(`Purchase order ${purchaseOrderId} not found.`);
       }
 
       const poDoc = poSnap.data() as PurchaseOrderDoc;
       if (poDoc.status !== 'DRAFT') {
         throw new Error(`Can only submit DRAFT purchase orders. Current status: ${poDoc.status}`);
+      }
+      if (!Array.isArray(poDoc.lineItems) || poDoc.lineItems.length === 0) {
+        throw new Error('Cannot submit a purchase order with no line items.');
       }
 
       transaction.update(poRef, {
@@ -38,7 +41,7 @@ export class PurchaseOrderWorkflowService {
    * Approve a PO
    */
   static async approvePurchaseOrder(organizationId: string, purchaseOrderId: string, userId: string, userRole: string, notes?: string): Promise<void> {
-    if (!['system_admin', 'owner'].includes(userRole)) {
+    if (!['system_admin', 'owner'].includes(String(userRole || '').toLowerCase())) {
       throw new Error(`Role ${userRole} is not authorized to approve purchase orders.`);
     }
 
@@ -46,7 +49,7 @@ export class PurchaseOrderWorkflowService {
     await runTransaction(db!, async (transaction) => {
       const poRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PURCHASE_ORDERS}`, purchaseOrderId);
       const poSnap = await transaction.get(poRef);
-      if (!poSnap.exists()) {
+      if (!poSnap.exists() || (poSnap.data() as any).isDeleted) {
         throw new Error(`Purchase order ${purchaseOrderId} not found.`);
       }
 
@@ -63,7 +66,7 @@ export class PurchaseOrderWorkflowService {
         status: 'APPROVED',
         approvedBy: userId,
         approvedAt: timestamp,
-        notes,
+        ...(notes !== undefined && notes !== '' ? { notes } : {}),
         createdAt: timestamp,
         updatedAt: timestamp,
         createdBy: userId,
@@ -84,7 +87,7 @@ export class PurchaseOrderWorkflowService {
    * Reject a PO
    */
   static async rejectPurchaseOrder(organizationId: string, purchaseOrderId: string, userId: string, userRole: string, notes?: string): Promise<void> {
-    if (!['system_admin', 'owner'].includes(userRole)) {
+    if (!['system_admin', 'owner'].includes(String(userRole || '').toLowerCase())) {
       throw new Error(`Role ${userRole} is not authorized to reject purchase orders.`);
     }
 
@@ -92,7 +95,7 @@ export class PurchaseOrderWorkflowService {
     await runTransaction(db!, async (transaction) => {
       const poRef = doc(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PURCHASE_ORDERS}`, purchaseOrderId);
       const poSnap = await transaction.get(poRef);
-      if (!poSnap.exists()) {
+      if (!poSnap.exists() || (poSnap.data() as any).isDeleted) {
         throw new Error(`Purchase order ${purchaseOrderId} not found.`);
       }
 
@@ -109,7 +112,7 @@ export class PurchaseOrderWorkflowService {
         status: 'REJECTED',
         approvedBy: userId,
         approvedAt: timestamp,
-        notes,
+        ...(notes !== undefined && notes !== '' ? { notes } : {}),
         createdAt: timestamp,
         updatedAt: timestamp,
         createdBy: userId,

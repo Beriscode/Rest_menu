@@ -1,4 +1,10 @@
 import { MenuCategory, MenuItem, Order, OrderStatus, Role, Ingredient, PaymentStatus, Table, TableStatus, MenuItemStatus } from './types';
+import crispyCalamariImg from './src/assets/images/crispy_calamari_1780667595936.png';
+import classicCheeseburgerImg from './src/assets/images/classic_cheeseburger_1780667610885.png';
+import truffleRisottoImg from './src/assets/images/truffle_risotto_1780667627984.png';
+import craftColaImg from './src/assets/images/craft_cola_1780667642824.png';
+import nyCheesecakeImg from './src/assets/images/ny_cheesecake_1780667657677.png';
+import grilledSalmonImg from './src/assets/images/grilled_salmon_1780667670153.png';
 
 export const APP_NAME = "Rest_Menu";
 export const RESTAURANT_NAME = "Rest_Menu";
@@ -20,7 +26,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Crispy Calamari',
     description: 'Golden fried squid rings served with tartare sauce.',
     price: 12.50,
-    image: '/src/assets/images/crispy_calamari_1780667595936.png',
+    image: crispyCalamariImg,
     status: MenuItemStatus.AVAILABLE,
     available: true,
     visible_to_guest: true,
@@ -31,7 +37,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Classic Cheeseburger',
     description: 'Angus beef patty, cheddar, lettuce, tomato, house sauce.',
     price: 16.00,
-    image: '/src/assets/images/classic_cheeseburger_1780667610885.png',
+    image: classicCheeseburgerImg,
     status: MenuItemStatus.AVAILABLE,
     available: true,
     visible_to_guest: true,
@@ -47,7 +53,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Truffle Mushroom Risotto',
     description: 'Arborio rice, wild mushrooms, parmesan, truffle oil.',
     price: 22.00,
-    image: '/src/assets/images/truffle_risotto_1780667627984.png',
+    image: truffleRisottoImg,
     status: MenuItemStatus.UNAVAILABLE,
     available: false,
     visible_to_guest: true,
@@ -58,7 +64,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Craft Cola',
     description: 'Artisanal cola with botanical extracts.',
     price: 4.50,
-    image: '/src/assets/images/craft_cola_1780667642824.png',
+    image: craftColaImg,
     status: MenuItemStatus.AVAILABLE,
     available: true,
     visible_to_guest: true,
@@ -69,7 +75,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'New York Cheesecake',
     description: 'Rich and creamy with a berry compote.',
     price: 9.00,
-    image: '/src/assets/images/ny_cheesecake_1780667657677.png',
+    image: nyCheesecakeImg,
     status: MenuItemStatus.AVAILABLE,
     available: true,
     visible_to_guest: true,
@@ -80,7 +86,7 @@ export const INITIAL_MENU: MenuItem[] = [
     name: 'Grilled Salmon',
     description: 'Fresh Atlantic salmon fillet served with roasted vegetables and lemon butter sauce.',
     price: 24.50,
-    image: '/src/assets/images/grilled_salmon_1780667670153.png',
+    image: grilledSalmonImg,
     status: MenuItemStatus.AVAILABLE,
     available: true,
     visible_to_guest: true,
@@ -102,12 +108,12 @@ export const INITIAL_TABLES: Table[] = [
 ];
 
 export const INITIAL_INGREDIENTS: Ingredient[] = [
-  { id: 'ing_1', name: 'Burger Buns', stock: 45, unit: 'pcs' },
-  { id: 'ing_2', name: 'Beef Patties', stock: 20, unit: 'pcs' },
-  { id: 'ing_3', name: 'Cheddar Cheese', stock: 8, unit: 'slices' },
-  { id: 'ing_4', name: 'Milk', stock: 12, unit: 'liters' },
+  { id: 'ing_1', name: 'Burger Buns', stock: 45, unit: 'piece' },
+  { id: 'ing_2', name: 'Beef Patties', stock: 20, unit: 'piece' },
+  { id: 'ing_3', name: 'Cheddar Cheese', stock: 8, unit: 'piece' },
+  { id: 'ing_4', name: 'Milk', stock: 12, unit: 'litre' },
   { id: 'ing_5', name: 'Coffee Beans', stock: 2, unit: 'kg' },
-  { id: 'ing_6', name: 'Lettuce', stock: 4, unit: 'heads' },
+  { id: 'ing_6', name: 'Lettuce', stock: 4, unit: 'piece' },
   { id: 'ing_7', name: 'Tomatoes', stock: 15, unit: 'kg' },
 ];
 
