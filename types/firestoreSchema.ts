@@ -261,11 +261,20 @@ export interface TableDoc extends BaseDocument {
 
 export interface ReservationDoc extends BaseDocument {
   customerId: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
   tableId?: string; // Optional until assigned
+  tableNumber?: string;
   partySize: number;
   reservationTime: number; // Unix timestamp
-  status: 'PENDING' | 'CONFIRMED' | 'SEATED' | 'CANCELLED' | 'NO_SHOW';
+  durationMinutes?: number;
+  status: 'PENDING' | 'CONFIRMED' | 'SEATED' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
   specialRequests?: string;
+  orderId?: string;
+  orderIds?: string[];
+  seatedAt?: number;
+  completedAt?: number;
 }
 
 export interface CustomerDoc extends BaseDocument {
@@ -360,6 +369,8 @@ export interface InventoryPostingDoc extends BaseDocument {
 
 export interface OrderDoc extends BaseDocument {
   tableId?: string;
+  reservationId?: string;
+  partySize?: number;
   customerId?: string;
   customerName?: string;
   orderType: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';

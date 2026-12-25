@@ -111,7 +111,7 @@ export const LoginScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-3 sm:p-4 bg-[#f4f7f4] dark:bg-[#0a120e] overflow-x-hidden relative transition-colors duration-150">
+    <div className="flex-1 min-h-full w-full flex flex-col items-center justify-center p-3 sm:p-4 bg-[#f4f7f4] dark:bg-[#0a120e] overflow-x-hidden relative transition-colors duration-150">
       <div className="w-full max-w-sm bg-surface rounded-xl border border-border shadow-xl overflow-hidden z-10 p-4 sm:p-5 space-y-4">
         {/* Compact Brand Header */}
         <div className="flex items-center gap-3 pb-3 border-b border-border">

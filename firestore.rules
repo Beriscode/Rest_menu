@@ -420,17 +420,26 @@ service cloud.firestore {
 
       match /tables/{tableId} {
         allow read: if isAuthenticated() && isValidId(orgId) && (isOrgMember(orgId) || isAnonymousGuest());
-        allow write: if isAuthenticated() && isValidId(orgId) && (
+        allow create, delete: if isAuthenticated() && isValidId(orgId) && isValidId(tableId) && (
           isSuperAdmin() || (isOrgActive(orgId) && isOrgManager(orgId))
+        );
+        allow update: if isAuthenticated() && isValidId(orgId) && isValidId(tableId) && (
+          isSuperAdmin() || (isOrgActive(orgId) && (
+            isOrgManager(orgId) || (
+              hasAnyRole(orgId, ['supervisor']) &&
+              request.resource.data.status in ['AVAILABLE', 'OCCUPIED', 'RESERVED', 'MAINTENANCE', 'PENDING_CLEANING'] &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedBy'])
+            )
+          ))
         );
       }
 
       match /reservations/{reservationId} {
-        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgStaff(orgId));
-        allow create, update: if isAuthenticated() && isValidId(orgId) &&
+        allow read: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) && (isSuperAdmin() || isOrgStaff(orgId));
+        allow create, update: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) &&
           request.resource.data.organizationId == orgId &&
           (isSuperAdmin() || (isOrgActive(orgId) && isOrgStaff(orgId)));
-        allow delete: if isAuthenticated() && isValidId(orgId) && (
+        allow delete: if isAuthenticated() && isValidId(orgId) && isValidId(reservationId) && (
           isSuperAdmin() || (isOrgActive(orgId) && isOrgManager(orgId))
         );
       }

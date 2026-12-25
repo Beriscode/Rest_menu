@@ -93,6 +93,7 @@ interface SidebarProps {
   organizationPlan?: string | null;
   mockModeActive?: boolean;
   mockTier?: 'basic' | 'pro';
+  onOpenHelp?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({ 
@@ -113,7 +114,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenShiftModal,
   organizationPlan,
   mockModeActive,
-  mockTier
+  mockTier,
+  onOpenHelp
 }) => {
   const userRoleDef = roleDefinitions.find(r => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
@@ -343,6 +345,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   {isGuest && <span className="text-[11px] font-medium whitespace-nowrap">Exit</span>}
                 </button>
               </div>
+
+              {onOpenHelp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onMobileClose) onMobileClose();
+                    onOpenHelp();
+                  }}
+                  title="Help & Guide"
+                  aria-label="Open Help and Navigation Guide"
+                  className="w-full h-8 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 hover:text-[#bef264] flex items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <i className="fas fa-circle-question text-xs text-[#84cc16]"></i>
+                  <span className="truncate">Help &amp; Guide</span>
+                </button>
+              )}
             </>
           ) : (
             <div className="flex flex-col items-center gap-1">
@@ -398,6 +416,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               >
                 <i className={`fas ${theme === 'dark' ? 'fa-sun text-amber-300' : 'fa-moon text-[#bef264]'} text-xs`}></i>
               </button>
+              {onOpenHelp && (
+                <button
+                  type="button"
+                  onClick={onOpenHelp}
+                  title="Help & Guide"
+                  aria-label="Open Help and Navigation Guide"
+                  className="w-9 h-8 rounded-lg bg-white/5 hover:bg-white/10 text-[#84cc16] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <i className="fas fa-circle-question text-xs"></i>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onLogout}

@@ -30,8 +30,11 @@ import {
   CashDrawerAdjustment,
   OrganizationProfile,
   OrganizationStatus,
-  SubscriptionRecord
+  SubscriptionRecord,
+  Reservation,
+  ReservationStatus
 } from './types';
+import type { ReservationFormPayload } from './components/ReservationsPanel';
 import { doc as firestoreDoc, onSnapshot as firestoreOnSnapshot, updateDoc as firestoreUpdateDoc } from 'firebase/firestore';
 import { db as firestoreDb } from './lib/firebase';
 import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
@@ -76,6 +79,8 @@ import {
 import { QRScannerModal } from './components/QRScannerModal';
 import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawerModal';
 import { SplashScreen } from './components/RestMenuLogo';
+import { AppFooter } from './components/AppFooter';
+import { HelpGuideModal } from './components/HelpGuideModal';
 import { StaffProfileFormValues } from './components/PersonnelFormModal';
 import { uploadStaffPhoto, deleteStaffPhoto } from './services/fileService';
 import {
@@ -93,6 +98,7 @@ const MapOverlayView = React.lazy(() => import('./views/MapOverlayView').then(m 
 const POS_ACCESS: Role[] = ['waiter', 'cashier', 'manager', 'supervisor', 'owner', 'system_admin'];
 const KDS_ACCESS: Role[] = ['kitchen', 'manager', 'supervisor', 'owner', 'system_admin'];
 const ADMIN_ACCESS: Role[] = ['manager', 'owner', 'system_admin'];
+const RESERVATIONS_ACCESS: Role[] = ['supervisor', 'manager', 'owner', 'system_admin'];
 const STAFF_VIEW_ACCESS: Role[] = ['waiter', 'cashier', 'kitchen', 'viewer', 'supervisor', 'manager', 'owner', 'system_admin'];
 
 const SECTION_PERMISSION_MAP: Record<string, Permission> = {
@@ -290,6 +296,18 @@ const App = () => {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [roleDefinitions, setRoleDefinitions] = useState<RoleDefinition[]>(DEFAULT_ROLES);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [reservationsLoading, setReservationsLoading] = useState(false);
+  const [reservationsError, setReservationsError] = useState<string | null>(null);
+  const [activeReservationContext, setActiveReservationContext] = useState<{
+    reservationId: string;
+    tableId?: string;
+    tableNumber?: string;
+    guestName: string;
+    partySize: number;
+  } | null>(null);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const isSubmittingOrderRef = useRef(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
   const [systemConfig, setSystemConfig] = useState<SystemConfig | null>(null);
   const [staffList, setStaffList] = useState<UserProfile[]>([]);
@@ -428,10 +446,10 @@ const App = () => {
     readyToServe: activeOrders.filter(o => o.status === OrderStatus.READY).length,
     occupiedTables: tables.filter(t => t.status === TableStatus.OCCUPIED).length,
     feedbackCount: 0,
-    pendingReservations: 0,
+    pendingReservations: reservations.filter(r => r.status === ReservationStatus.PENDING).length,
     pendingStaff: staffList.filter(s => !s.archived && s.status === UserStatus.PENDING_APPROVAL).length,
     activeTasks: tasks.filter(t => t.status !== TaskStatus.COMPLETED).length,
-  }), [activeOrders, tables, staffList, tasks, ingredients]);
+  }), [activeOrders, tables, staffList, tasks, ingredients, reservations]);
 
   useEffect(() => {
     if (user && canManageSystem(user.role)) {
@@ -808,6 +826,8 @@ const App = () => {
         const mappedOrders: Order[] = data.map(doc => ({
           id: doc.id,
           tableId: doc.tableId,
+          reservationId: (doc as any).reservationId,
+          partySize: typeof (doc as any).partySize === 'number' ? (doc as any).partySize : undefined,
           customerId: doc.customerId,
           customerName: doc.customerName,
           status: doc.status as OrderStatus,
@@ -1047,6 +1067,59 @@ const App = () => {
       }
     ) : () => {};
 
+    const canSubscribeReservations = !isRestrictedNonStaff && user.role !== 'guest';
+    if (canSubscribeReservations) {
+      setReservationsLoading(true);
+      setReservationsError(null);
+    } else {
+      setReservations([]);
+      setReservationsLoading(false);
+      setReservationsError(null);
+    }
+    const unsubscribeReservations = canSubscribeReservations
+      ? firestore.reservations.subscribe(
+          user.organizationId,
+          (data) => {
+            const validStatuses = Object.values(ReservationStatus) as string[];
+            const mapped: Reservation[] = data.map((doc: any) => {
+              const rawStatus = String(doc.status || 'PENDING').toUpperCase();
+              const normalizedStatus = validStatuses.includes(rawStatus)
+                ? (rawStatus as ReservationStatus)
+                : ReservationStatus.PENDING;
+              return {
+                id: doc.id,
+                organizationId: doc.organizationId || user.organizationId || undefined,
+                customerId: doc.customerId,
+                customerName: String(doc.customerName || 'Guest').trim(),
+                customerPhone: doc.customerPhone || undefined,
+                customerEmail: doc.customerEmail || undefined,
+                tableId: doc.tableId || '',
+                tableNumber: doc.tableNumber || undefined,
+                timestamp: Number(doc.reservationTime || doc.timestamp || doc.createdAt || Date.now()),
+                durationMinutes: typeof doc.durationMinutes === 'number' ? doc.durationMinutes : 90,
+                status: normalizedStatus,
+                guests: Math.max(1, Math.round(Number(doc.partySize || doc.guests || 1))),
+                specialRequests: doc.specialRequests || undefined,
+                orderId: doc.orderId || undefined,
+                orderIds: Array.isArray(doc.orderIds) ? doc.orderIds : undefined,
+                seatedAt: typeof doc.seatedAt === 'number' ? doc.seatedAt : undefined,
+                completedAt: typeof doc.completedAt === 'number' ? doc.completedAt : undefined,
+                updatedAt: typeof doc.updatedAt === 'number' ? doc.updatedAt : undefined,
+              };
+            });
+            mapped.sort((a, b) => a.timestamp - b.timestamp);
+            setReservations(mapped);
+            setReservationsError(null);
+            setReservationsLoading(false);
+          },
+          (err: any) => {
+            console.warn('Reservations subscription error:', err?.message || err);
+            setReservationsError(err?.message || 'Unable to load reservations.');
+            setReservationsLoading(false);
+          }
+        )
+      : () => {};
+
     const canSubscribeAudit = user.role !== 'guest' && ['owner', 'manager', 'system_admin'].includes(user.role);
     const unsubscribeAuditLogs = canSubscribeAudit ? firestore.auditLogs.subscribe(
       user.organizationId,
@@ -1181,6 +1254,7 @@ const App = () => {
       unsubscribeStaff();
       unsubscribeRoleDefinitions();
       unsubscribeTasks();
+      unsubscribeReservations();
       unsubscribeAuditLogs();
       unsubscribeShifts();
       unsubscribeOrgProfile();
@@ -1278,6 +1352,7 @@ const App = () => {
   }, [tables, tablesLoading, logAction, cleanDeepLinkUrlIfResolved, showQRToast]);
   
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [isTableModalOpen, setIsTableModalOpen] = useState(false);
@@ -1296,6 +1371,10 @@ const App = () => {
     prevResetCounterRef.current = mock.resetCounter;
     setCart([]);
     setSelectedTableId(null);
+    setActiveReservationContext(null);
+    setReservations([]);
+    setReservationsLoading(false);
+    setReservationsError(null);
     setPendingSelectionItem(null);
     setLastConfirmedOrder(null);
     setChapaTargetOrder(null);
@@ -1303,6 +1382,7 @@ const App = () => {
     setDeepLinkCategoryParam(null);
     setIsTableModalOpen(false);
     setIsAssistantOpen(false);
+    setIsHelpOpen(false);
     setIsHistoryModalOpen(false);
     setIsScannerOpen(false);
     setIsShiftModalOpen(false);
@@ -1527,6 +1607,10 @@ const App = () => {
     setTables([]);
     setActiveOrders([]);
     setHistoricalOrders([]);
+    setReservations([]);
+    setReservationsLoading(false);
+    setReservationsError(null);
+    setActiveReservationContext(null);
     setStaffList([]);
     setAuditLogs([]);
     setTasks([]);
@@ -1635,6 +1719,11 @@ const App = () => {
     if (view === 'ADMIN_BILLING') {
       return targetUser.role === 'owner' || targetUser.role === 'system_admin';
     }
+    if (view === 'ADMIN_RESERVATIONS') {
+      if (!RESERVATIONS_ACCESS.includes(targetUser.role)) return false;
+      const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
+      return roleDef?.permissions.includes(Permission.VIEW_RESERVATIONS) || false;
+    }
     if (view.startsWith('ADMIN') || view === 'MAP_OVERLAY') {
       if (!ADMIN_ACCESS.includes(targetUser.role)) return false;
       const reqPerm = SECTION_PERMISSION_MAP[view];
@@ -1725,10 +1814,267 @@ const App = () => {
       });
   }, [user?.uid, user?.role]);
 
+  const syncTableStatusSafe = useCallback(async (tableId: string, nextStatus: TableStatus): Promise<void> => {
+    if (!user?.organizationId || !tableId || mock.isMockModeActive) return;
+    if (!['owner', 'manager', 'supervisor', 'system_admin'].includes(user.role)) return;
+    try {
+      await firestore.tables.update(
+        user.organizationId,
+        tableId,
+        { status: nextStatus as any },
+        user.uid || 'SYSTEM',
+        { silentOnPermissionDenied: true }
+      );
+    } catch (err: any) {
+      console.warn('[Reservations] Table status sync skipped:', err?.message || err);
+      showQRToast(`Reservation updated, but table status could not sync (${err?.message || 'permission denied'}).`, 'info');
+    }
+  }, [user, mock.isMockModeActive, showQRToast]);
+
+  const isTableSafeToRelease = useCallback((tableId: string, tableNumber: string | undefined, excludeResId: string): boolean => {
+    const hasActiveOrderOnTable = activeOrders.some(
+      (o) =>
+        o.tableId &&
+        (o.tableId === tableId || (tableNumber && o.tableId === tableNumber)) &&
+        o.status !== OrderStatus.CANCELLED &&
+        o.status !== OrderStatus.CLOSED &&
+        o.paymentStatus !== PaymentStatus.PAID
+    );
+    if (hasActiveOrderOnTable) return false;
+    const hasOtherActiveRes = reservations.some(
+      (r) =>
+        r.id !== excludeResId &&
+        r.tableId === tableId &&
+        (r.status === ReservationStatus.SEATED || r.status === ReservationStatus.CONFIRMED)
+    );
+    return !hasOtherActiveRes;
+  }, [activeOrders, reservations]);
+
+  const handleSaveReservation = useCallback(async (payload: ReservationFormPayload): Promise<boolean> => {
+    if (!user?.organizationId) {
+      showQRToast('Organization context missing.', 'error');
+      return false;
+    }
+    const cleanData: Record<string, any> = {
+      organizationId: user.organizationId,
+      customerId: user.uid || 'STAFF_BOOKING',
+      customerName: payload.customerName.trim(),
+      partySize: Math.max(1, Math.round(Number(payload.guests))),
+      reservationTime: payload.timestamp,
+      durationMinutes: Math.max(15, Math.round(Number(payload.durationMinutes || 90))),
+      status: payload.status || ReservationStatus.PENDING,
+    };
+    if (payload.customerPhone) cleanData.customerPhone = payload.customerPhone;
+    if (payload.customerEmail) cleanData.customerEmail = payload.customerEmail;
+    if (payload.tableId) cleanData.tableId = payload.tableId;
+    if (payload.tableNumber) cleanData.tableNumber = payload.tableNumber;
+    if (payload.specialRequests) cleanData.specialRequests = payload.specialRequests;
+
+    if (mock.isMockModeActive) {
+      const nextId = payload.id || `mock_res_${Date.now()}`;
+      setReservations((prev) => {
+        const mapped: Reservation = {
+          id: nextId,
+          organizationId: user.organizationId || undefined,
+          customerName: cleanData.customerName,
+          customerPhone: payload.customerPhone,
+          customerEmail: payload.customerEmail,
+          tableId: payload.tableId || '',
+          tableNumber: payload.tableNumber,
+          timestamp: payload.timestamp,
+          durationMinutes: cleanData.durationMinutes,
+          status: cleanData.status as ReservationStatus,
+          guests: cleanData.partySize,
+          specialRequests: payload.specialRequests,
+          updatedAt: Date.now(),
+        };
+        return payload.id ? prev.map((r) => (r.id === payload.id ? { ...r, ...mapped } : r)) : [...prev, mapped];
+      });
+      showQRToast(payload.id ? 'Reservation updated (mock).' : 'Reservation created (mock).', 'success');
+      return true;
+    }
+
+    try {
+      const existing = payload.id ? reservations.find((r) => r.id === payload.id) : undefined;
+      if (payload.id) {
+        await firestore.reservations.update(user.organizationId, payload.id, cleanData as any, user.uid || 'SYSTEM');
+        if (existing?.tableId && existing.tableId !== payload.tableId) {
+          const oldTbl = tables.find((t) => t.id === existing.tableId);
+          if (oldTbl && oldTbl.status === TableStatus.RESERVED && isTableSafeToRelease(existing.tableId, oldTbl.number, payload.id)) {
+            await syncTableStatusSafe(existing.tableId, TableStatus.AVAILABLE);
+          }
+        }
+        logAction('RESERVATION_UPDATED', 'Order', payload.id, ActionOutcome.SUCCESS, `Updated booking for ${cleanData.customerName}.`);
+        showQRToast('Reservation updated.', 'success');
+      } else {
+        const created = await firestore.reservations.create(user.organizationId, cleanData as any, user.uid || 'SYSTEM');
+        if (payload.tableId) {
+          const tbl = tables.find((t) => t.id === payload.tableId);
+          if (tbl && tbl.status === TableStatus.AVAILABLE) {
+            await syncTableStatusSafe(payload.tableId, TableStatus.RESERVED);
+          }
+        }
+        logAction('RESERVATION_CREATED', 'Order', created.id || 'NEW', ActionOutcome.SUCCESS, `Booked ${cleanData.partySize}p for ${cleanData.customerName}.`);
+        showQRToast('Reservation created.', 'success');
+      }
+      return true;
+    } catch (err: any) {
+      console.error('Failed to save reservation:', err);
+      showQRToast(err?.message || 'Unable to save reservation.', 'error');
+      return false;
+    }
+  }, [user, mock.isMockModeActive, reservations, tables, isTableSafeToRelease, syncTableStatusSafe, logAction, showQRToast]);
+
+  const handleTransitionReservationStatus = useCallback(async (res: Reservation, nextStatus: ReservationStatus): Promise<boolean> => {
+    if (!user?.organizationId) return false;
+    const assignedTable = res.tableId ? tables.find((t) => t.id === res.tableId) : undefined;
+
+    if (nextStatus === ReservationStatus.SEATED && assignedTable) {
+      const occupiedByOtherOrder = activeOrders.some(
+        (o) =>
+          o.tableId &&
+          (o.tableId === assignedTable.id || o.tableId === assignedTable.number) &&
+          o.reservationId !== res.id &&
+          o.status !== OrderStatus.CANCELLED &&
+          o.status !== OrderStatus.CLOSED &&
+          o.paymentStatus !== PaymentStatus.PAID
+      );
+      if (assignedTable.status === TableStatus.OCCUPIED && occupiedByOtherOrder) {
+        showQRToast(`Table ${assignedTable.number} is currently occupied by an active order.`, 'error');
+        return false;
+      }
+      if (String(assignedTable.status) === 'MAINTENANCE') {
+        showQRToast(`Table ${assignedTable.number} is under maintenance.`, 'error');
+        return false;
+      }
+    }
+
+    const updates: Record<string, any> = { status: nextStatus };
+    if (nextStatus === ReservationStatus.SEATED) updates.seatedAt = Date.now();
+    if (nextStatus === ReservationStatus.COMPLETED) updates.completedAt = Date.now();
+
+    if (mock.isMockModeActive) {
+      setReservations((prev) => prev.map((r) => (r.id === res.id ? { ...r, ...updates, updatedAt: Date.now() } : r)));
+      showQRToast(`${res.customerName} marked ${nextStatus.replace(/_/g, ' ')} (mock).`, 'success');
+      return true;
+    }
+
+    try {
+      await firestore.reservations.update(user.organizationId, res.id, updates as any, user.uid || 'SYSTEM');
+      if (assignedTable) {
+        if (nextStatus === ReservationStatus.CONFIRMED && assignedTable.status === TableStatus.AVAILABLE) {
+          await syncTableStatusSafe(assignedTable.id, TableStatus.RESERVED);
+        } else if (nextStatus === ReservationStatus.SEATED) {
+          await syncTableStatusSafe(assignedTable.id, TableStatus.OCCUPIED);
+        } else if (
+          nextStatus === ReservationStatus.COMPLETED ||
+          nextStatus === ReservationStatus.CANCELLED ||
+          nextStatus === ReservationStatus.NO_SHOW
+        ) {
+          if (isTableSafeToRelease(assignedTable.id, assignedTable.number, res.id)) {
+            await syncTableStatusSafe(assignedTable.id, TableStatus.AVAILABLE);
+          }
+        }
+      }
+      logAction('RESERVATION_STATUS_UPDATED', 'Order', res.id, ActionOutcome.SUCCESS, `${res.customerName} -> ${nextStatus}`);
+      showQRToast(`${res.customerName} marked ${nextStatus.replace(/_/g, ' ')}.`, 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to transition reservation status:', err);
+      showQRToast(err?.message || 'Unable to update reservation status.', 'error');
+      return false;
+    }
+  }, [user, tables, activeOrders, mock.isMockModeActive, syncTableStatusSafe, isTableSafeToRelease, logAction, showQRToast]);
+
+  const handleDeleteReservation = useCallback(async (res: Reservation): Promise<boolean> => {
+    if (!user?.organizationId) return false;
+    if (!['owner', 'manager', 'system_admin'].includes(user.role)) {
+      showQRToast('Only Owner or Manager can delete reservations.', 'error');
+      return false;
+    }
+    if (mock.isMockModeActive) {
+      setReservations((prev) => prev.filter((r) => r.id !== res.id));
+      showQRToast('Reservation deleted (mock).', 'success');
+      return true;
+    }
+    try {
+      await firestore.reservations.hardDelete(user.organizationId, res.id);
+      if (res.tableId) {
+        const tbl = tables.find((t) => t.id === res.tableId);
+        if (tbl && tbl.status === TableStatus.RESERVED && isTableSafeToRelease(res.tableId, tbl.number, res.id)) {
+          await syncTableStatusSafe(res.tableId, TableStatus.AVAILABLE);
+        }
+      }
+      logAction('RESERVATION_DELETED', 'Order', res.id, ActionOutcome.SUCCESS, `Deleted booking for ${res.customerName}.`);
+      showQRToast('Reservation deleted.', 'success');
+      return true;
+    } catch (err: any) {
+      console.error('Failed to delete reservation:', err);
+      showQRToast(err?.message || 'Unable to delete reservation.', 'error');
+      return false;
+    }
+  }, [user, mock.isMockModeActive, tables, isTableSafeToRelease, syncTableStatusSafe, logAction, showQRToast]);
+
+  const handlePlaceOrderFromReservation = useCallback((res: Reservation) => {
+    if (
+      res.status === ReservationStatus.COMPLETED ||
+      res.status === ReservationStatus.CANCELLED ||
+      res.status === ReservationStatus.NO_SHOW
+    ) {
+      showQRToast('Cannot place an order on a completed, cancelled, or no-show reservation.', 'error');
+      return;
+    }
+    const assignedTable = res.tableId ? tables.find((t) => t.id === res.tableId) : undefined;
+    setActiveReservationContext({
+      reservationId: res.id,
+      tableId: assignedTable?.id || res.tableId || undefined,
+      tableNumber: assignedTable?.number || res.tableNumber || undefined,
+      guestName: res.customerName,
+      partySize: res.guests,
+    });
+    if (assignedTable?.id) {
+      setSelectedTableId(assignedTable.id);
+    } else {
+      setSelectedTableId(null);
+    }
+    setActiveView('POS');
+    showQRToast(
+      `Ready to place order for ${res.customerName}${assignedTable ? ` (Table ${assignedTable.number})` : ''}.`,
+      'info'
+    );
+  }, [tables, showQRToast]);
+
   const executeSubmitOrder = useCallback(async () => {
     if (!user || !user.organizationId || cart.length === 0) return;
+    if (isSubmittingOrderRef.current) return;
+
+    // Validate finite non-negative prices and positive integer quantities
+    for (const item of cart) {
+      const price = Number(item.price);
+      const qty = Number(item.quantity);
+      if (!Number.isFinite(price) || price < 0 || !Number.isFinite(qty) || qty <= 0) {
+        showQRToast(`Invalid price or quantity for "${item.name}".`, 'error');
+        return;
+      }
+    }
+
+    isSubmittingOrderRef.current = true;
+    setIsSubmittingOrder(true);
     const currentTable = tables.find(t => t.id === selectedTableId);
-    const totalAmount = cart.reduce((acc, i) => acc + (i.price * i.quantity), 0);
+    const rawSubtotal = cart.reduce((acc, i) => acc + (Number(i.price) * Number(i.quantity)), 0);
+    const totalAmount = Math.round(rawSubtotal * 100) / 100;
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+      showQRToast('Order total must be greater than zero.', 'error');
+      isSubmittingOrderRef.current = false;
+      setIsSubmittingOrder(false);
+      return;
+    }
+
+    const resCtx = activeReservationContext;
+    const isGuestOrder = user.role === 'guest';
+    const initialOrderStatus = isGuestOrder ? OrderStatus.AWAITING_APPROVAL : OrderStatus.PENDING;
+    const effectiveCustomerName = (!isGuestOrder && resCtx?.guestName) ? resCtx.guestName : user.name;
+    const effectiveTableNumber = currentTable?.number || resCtx?.tableNumber;
 
     try {
       const preparedItems = await Promise.all(cart.map(async item => {
@@ -1736,14 +2082,14 @@ const App = () => {
           id: item.cartId || `cart_${Date.now()}_${Math.random().toString(36).substring(2)}`,
           menuItemId: item.id,
           name: item.name,
-          quantity: item.quantity,
-          unitPrice: item.price,
+          quantity: Math.max(1, Math.round(Number(item.quantity))),
+          unitPrice: Math.round(Number(item.price) * 100) / 100,
           optionsSelected: (item.selectedOptions || []).map(o => {
             const rawMod = Number((o as any).priceModifier ?? (o as any).price ?? 0);
             return {
               optionId: o.name,
               name: o.name,
-              price: Number.isFinite(rawMod) ? rawMod : 0
+              price: Number.isFinite(rawMod) ? Math.round(rawMod * 100) / 100 : 0
             };
           }),
           fulfilled: false,
@@ -1754,7 +2100,7 @@ const App = () => {
         }
 
         // Only staff roles have read access to recipes/inventory for cost snapshot capture
-        if (user.role !== 'guest') {
+        if (!isGuestOrder && !mock.isMockModeActive) {
           try {
             const snapshot = await captureOrderItemSnapshot(user.organizationId!, baseItem);
             if (snapshot) {
@@ -1775,35 +2121,48 @@ const App = () => {
         return baseItem;
       }));
 
-      // Offline/local fallback if Firebase Anonymous Auth is disabled in Console
-      if (user.role === 'guest' && !auth?.currentUser) {
+      // Offline/local fallback if Firebase Anonymous Auth is disabled in Console OR in Mock Test Mode
+      if ((isGuestOrder && !auth?.currentUser) || mock.isMockModeActive) {
         const localOrder: Order = {
           id: `local_${Date.now()}`,
-          tableId: currentTable?.number,
+          tableId: effectiveTableNumber,
+          reservationId: resCtx?.reservationId,
+          partySize: resCtx?.partySize,
           customerId: user.uid,
-          customerName: user.name,
-          status: OrderStatus.AWAITING_APPROVAL,
+          customerName: effectiveCustomerName,
+          status: initialOrderStatus,
           paymentStatus: PaymentStatus.PENDING,
           total: totalAmount,
           timestamp: Date.now(),
-          createdBy: 'guest',
+          createdBy: user.role,
           guestAvatar: user.guestAvatar,
           guestColor: user.guestColor,
           items: cart
         };
         setActiveOrders(prev => [localOrder, ...prev]);
+        if (resCtx?.reservationId) {
+          setReservations(prev =>
+            prev.map(r =>
+              r.id === resCtx.reservationId
+                ? { ...r, orderId: localOrder.id, orderIds: [...(r.orderIds || []), localOrder.id] }
+                : r
+            )
+          );
+          setActiveReservationContext(null);
+          setSelectedTableId(null);
+        }
         setCart([]);
         setSecurityError(null);
-        logAction('ORDER_SUBMITTED', 'Order', localOrder.id, ActionOutcome.SUCCESS, 'Local demo fallback order.');
-        showQRToast('Order saved in local catalog mode (enable Firebase Anonymous Auth for live kitchen sync).', 'info');
+        logAction('ORDER_SUBMITTED', 'Order', localOrder.id, ActionOutcome.SUCCESS, resCtx ? `Linked to reservation ${resCtx.reservationId}` : 'Local demo order.');
+        showQRToast(resCtx ? `Order sent to kitchen for ${resCtx.guestName}!` : 'Order submitted!', 'success');
         return;
       }
 
       const orderDoc: Record<string, any> = {
-        customerName: user.name,
+        customerName: effectiveCustomerName,
         customerId: user.uid,
-        orderType: currentTable ? 'DINE_IN' : 'TAKEAWAY',
-        status: 'AWAITING_APPROVAL',
+        orderType: effectiveTableNumber ? 'DINE_IN' : 'TAKEAWAY',
+        status: initialOrderStatus,
         paymentStatus: 'PENDING',
         subtotal: totalAmount,
         taxTotal: 0,
@@ -1813,17 +2172,38 @@ const App = () => {
         kitchenStatus: 'PENDING',
         items: preparedItems
       };
-      if (currentTable?.number) orderDoc.tableId = currentTable.number;
+      if (effectiveTableNumber) orderDoc.tableId = effectiveTableNumber;
+      if (!isGuestOrder && resCtx?.reservationId) orderDoc.reservationId = resCtx.reservationId;
+      if (!isGuestOrder && typeof resCtx?.partySize === 'number') orderDoc.partySize = resCtx.partySize;
       if (user.guestAvatar) orderDoc.guestAvatar = user.guestAvatar;
       if (user.guestColor) orderDoc.guestColor = user.guestColor;
 
       const created = await firestore.orders.create(user.organizationId, orderDoc as any, user.uid || 'SYSTEM');
+
+      // Link order back to the originating reservation without dropping existing linked orderIds
+      if (!isGuestOrder && resCtx?.reservationId) {
+        const existingRes = reservations.find(r => r.id === resCtx.reservationId);
+        const nextOrderIds = Array.from(new Set([...(existingRes?.orderIds || []), created.id]));
+        try {
+          await firestore.reservations.update(
+            user.organizationId,
+            resCtx.reservationId,
+            { orderId: created.id, orderIds: nextOrderIds } as any,
+            user.uid || 'SYSTEM'
+          );
+        } catch (linkErr: any) {
+          console.warn('[Reservations] Failed to link orderId on reservation:', linkErr?.message || linkErr);
+        }
+      }
+
       const submittedOrder: Order = {
         id: created.id,
-        tableId: currentTable?.number,
+        tableId: effectiveTableNumber,
+        reservationId: !isGuestOrder ? resCtx?.reservationId : undefined,
+        partySize: !isGuestOrder ? resCtx?.partySize : undefined,
         customerId: user.uid,
-        customerName: user.name,
-        status: OrderStatus.AWAITING_APPROVAL,
+        customerName: effectiveCustomerName,
+        status: initialOrderStatus,
         paymentStatus: PaymentStatus.PENDING,
         total: totalAmount,
         timestamp: created.createdAt || Date.now(),
@@ -1835,21 +2215,35 @@ const App = () => {
       };
       setActiveOrders(prev => {
         const next = prev.some(o => o.id === submittedOrder.id) ? prev : [submittedOrder, ...prev];
-        if (user.role === 'guest') {
+        if (isGuestOrder) {
           saveGuestSessionOrders(user.uid, next);
         }
         return next;
       });
       setCart([]);
+      if (resCtx?.reservationId) {
+        setActiveReservationContext(null);
+        setSelectedTableId(null);
+      }
       setSecurityError(null);
-      logAction('ORDER_SUBMITTED', 'Order', created.id || 'NEW', ActionOutcome.SUCCESS);
-      showQRToast('Order sent for approval!', 'success');
+      logAction('ORDER_SUBMITTED', 'Order', created.id || 'NEW', ActionOutcome.SUCCESS, resCtx ? `From reservation ${resCtx.reservationId}` : undefined);
+      showQRToast(
+        isGuestOrder
+          ? 'Order sent for approval!'
+          : resCtx
+            ? `Order #${created.id.slice(-4)} sent to kitchen for ${resCtx.guestName}!`
+            : 'Order sent to kitchen!',
+        'success'
+      );
     } catch (err: any) {
       setSecurityError(err.message);
       logAction('ORDER_COMMIT_FAILURE', 'Order', 'NEW', ActionOutcome.FAILURE, err.message);
       showQRToast(err?.message || 'Unable to place order.', 'error');
+    } finally {
+      isSubmittingOrderRef.current = false;
+      setIsSubmittingOrder(false);
     }
-  }, [user, cart, logAction, tables, selectedTableId, showQRToast]);
+  }, [user, cart, logAction, tables, selectedTableId, showQRToast, activeReservationContext, reservations, mock.isMockModeActive]);
 
   const handleApproveGuestOrder = useCallback(async (o: Order) => {
     if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
@@ -3306,23 +3700,43 @@ const App = () => {
     if (!systemConfig) {
       if (initTimeout) {
          return (
-           <div className="flex flex-col min-h-[100dvh] items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white p-4 sm:p-6">
-             <i className="fas fa-exclamation-triangle text-amber-500 text-5xl mb-4"></i>
-             <h2 className="text-2xl font-bold mb-2">System Load Timeout</h2>
-             <p className="text-slate-500 mb-6 max-w-md text-center">The application took too long to load configuration. This may be due to network issues.</p>
-             <div className="flex flex-wrap justify-center gap-3">
-                 <button onClick={() => setInitTimeout(false)} className="h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold whitespace-nowrap shrink-0">Continue Waiting</button>
-                 <button onClick={() => window.location.reload()} className="h-10 px-4 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Reload System</button>
-                 <button onClick={authLogout} className="h-10 px-4 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Sign Out</button>
+           <div className="flex flex-col min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white">
+             <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
+               <i className="fas fa-exclamation-triangle text-amber-500 text-5xl mb-4"></i>
+               <h2 className="text-2xl font-bold mb-2">System Load Timeout</h2>
+               <p className="text-slate-500 mb-6 max-w-md text-center">The application took too long to load configuration. This may be due to network issues.</p>
+               <div className="flex flex-wrap justify-center gap-3">
+                   <button onClick={() => setInitTimeout(false)} className="h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl font-bold whitespace-nowrap shrink-0">Continue Waiting</button>
+                   <button onClick={() => window.location.reload()} className="h-10 px-4 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Reload System</button>
+                   <button onClick={authLogout} className="h-10 px-4 bg-rose-600 text-white rounded-xl font-bold whitespace-nowrap shrink-0">Sign Out</button>
+               </div>
              </div>
+             <AppFooter onOpenHelp={() => setIsHelpOpen(true)} />
+             <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
            </div>
          );
       }
-      return <SplashScreen message="Initializing workspace..." fullScreen />;
+      return (
+        <div className="min-h-[100dvh] flex flex-col bg-[#0a120e]">
+          <div className="flex-1 flex flex-col">
+            <SplashScreen message="Initializing workspace..." fullScreen={false} />
+          </div>
+          <AppFooter variant="dark" onOpenHelp={() => setIsHelpOpen(true)} />
+          <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
+        </div>
+      );
     }
 
     if (!systemConfig.initialized) {
-      return <InitializationBlocker isSuperAdmin={isSuperAdmin} />;
+      return (
+        <div className="min-h-[100dvh] flex flex-col">
+          <div className="flex-1 flex flex-col">
+            <InitializationBlocker isSuperAdmin={isSuperAdmin} />
+          </div>
+          <AppFooter onOpenHelp={() => setIsHelpOpen(true)} />
+          <HelpGuideModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} userRole={user?.role || null} />
+        </div>
+      );
     }
 
   if (isTerminating) {
@@ -3351,6 +3765,7 @@ const App = () => {
           organizationPlan={orgProfile?.plan || 'PRO'}
           mockModeActive={mock.isMockModeActive}
           mockTier={mock.activeTier}
+          onOpenHelp={() => setIsHelpOpen(true)}
         />
       )}
 
@@ -3462,7 +3877,8 @@ const App = () => {
         </header>
       )}
 
-      <main className={user ? 'flex-1 min-w-0 min-h-0 overflow-y-auto p-2.5 sm:p-3 md:p-4' : 'flex-1 min-w-0 min-h-0 overflow-y-auto'}>
+      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col">
+        <div className={user ? 'flex-1 min-w-0 p-2.5 sm:p-3 md:p-4 flex flex-col' : 'flex-1 min-w-0 flex flex-col'}>
          {isAuthLoading ? (
             <SplashScreen message="Verifying access..." fullScreen={false} />
          ) : authError ? (
@@ -3656,6 +4072,9 @@ const App = () => {
                     activeShift={activeUserShift}
                     onOpenShiftModal={() => setIsShiftModalOpen(true)}
                     organizationPlan={orgProfile?.plan || 'PRO'}
+                    activeReservationContext={activeReservationContext}
+                    onClearReservationContext={() => setActiveReservationContext(null)}
+                    isSubmittingOrder={isSubmittingOrder}
                   />
                 </ProtectedRoute>
               )}
@@ -3677,14 +4096,21 @@ const App = () => {
               {activeView.startsWith('ADMIN') && (
                 <ProtectedRoute
                   user={user}
-                  allowedRoles={ADMIN_ACCESS}
+                  allowedRoles={activeView === 'ADMIN_RESERVATIONS' ? RESERVATIONS_ACCESS : ADMIN_ACCESS}
                   onUnauthorized={handleUnauthorizedRoute}
                 >
                   {canAccessView(activeView, user) ? (
                   <AdminView 
                     activeSection={activeView} orders={activeOrders} menu={menu} categories={categories}
                     ingredients={ingredients} tables={tables} reviews={[]} auditLogs={auditLogs} 
-                    reservations={[]} staffDirectory={staffList} roleDefinitions={roleDefinitions}
+                    reservations={reservations}
+                    reservationsLoading={reservationsLoading}
+                    reservationsError={reservationsError}
+                    onSaveReservation={handleSaveReservation}
+                    onTransitionReservationStatus={handleTransitionReservationStatus}
+                    onDeleteReservation={handleDeleteReservation}
+                    onPlaceOrderFromReservation={handlePlaceOrderFromReservation}
+                    staffDirectory={staffList} roleDefinitions={roleDefinitions}
                     tasks={tasks} 
                     currentUserRole={user.role}
                     organizationId={user.organizationId || undefined}
@@ -3896,6 +4322,11 @@ const App = () => {
               )}
            </Suspense>
          )}
+        </div>
+        <AppFooter
+          onOpenHelp={() => setIsHelpOpen(true)}
+          className={user && (activeView === 'POS' || activeView === 'CUSTOMER') ? 'pb-16 lg:pb-2.5' : ''}
+        />
       </main>
       </div>
 
@@ -3923,7 +4354,7 @@ const App = () => {
                     }} 
                 />
                 <TableSelectionModal isOpen={isTableModalOpen} onClose={() => setIsTableModalOpen(false)} tables={tables} selectedTableId={selectedTableId} onSelectTable={(id) => { setSelectedTableId(id); setIsTableModalOpen(false); }} />
-                <ClearCartConfirmationModal isOpen={isClearCartModalOpen} onClose={() => setIsClearCartModalOpen(false)} onConfirm={() => { setCart([]); setIsClearCartModalOpen(false); }} itemCount={cart.length} totalAmount={cart.reduce((acc, i) => acc + (i.price * i.quantity), 0)} />
+                <ClearCartConfirmationModal isOpen={isClearCartModalOpen} onClose={() => setIsClearCartModalOpen(false)} onConfirm={() => { setCart([]); setActiveReservationContext(null); setIsClearCartModalOpen(false); }} itemCount={cart.length} totalAmount={cart.reduce((acc, i) => acc + (i.price * i.quantity), 0)} />
                 <ReceiptModal isOpen={!!lastConfirmedOrder} onClose={() => setLastConfirmedOrder(null)} order={lastConfirmedOrder} />
                 <LogoutConfirmationModal 
                     isOpen={isLogoutModalOpen} 
@@ -3962,6 +4393,11 @@ const App = () => {
                 )}
             </>
         )}
+        <HelpGuideModal
+          isOpen={isHelpOpen}
+          onClose={() => setIsHelpOpen(false)}
+          userRole={user?.role || null}
+        />
       </Suspense>
 
       {/* Guest Offline/Console Provider Notice */}

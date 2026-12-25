@@ -232,11 +232,17 @@ const KDSView: React.FC<KDSViewProps> = ({ orders, categories = [], updateOrderS
 
                  <div className={`p-3 border-b border-border flex items-start justify-between gap-2 ${isLate ? 'bg-rose-50/70 dark:bg-rose-950/30' : 'bg-slate-50/70 dark:bg-[#13211a]'}`}>
                    <div className="min-w-0 space-y-1.5">
-                     <div className="flex items-center gap-2">
+                     <div className="flex items-center gap-2 flex-wrap">
                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">#{order.id.slice(-4)}</h3>
                        <span className="text-xs text-muted-foreground truncate">
                          {order.tableId ? `Table ${order.tableId}` : 'Takeaway'}
                        </span>
+                       {order.reservationId && (
+                         <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-300 dark:border-sky-700 text-[10px] font-bold text-sky-800 dark:text-sky-200 inline-flex items-center gap-1">
+                           <i className="fas fa-calendar-check text-[9px]"></i>
+                           {order.customerName ? `${order.customerName}${order.partySize ? ` (${order.partySize}p)` : ''}` : 'Reserved'}
+                         </span>
+                       )}
                      </div>
                      <div className="flex flex-wrap items-center gap-1.5">
                        <KDSStatusBadge status={order.status} />

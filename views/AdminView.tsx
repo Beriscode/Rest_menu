@@ -31,6 +31,7 @@ import { RechartsOrderVolumeTrends } from '../components/RechartsOrderVolumeTren
 import { StaffActivityLog } from '../components/StaffActivityLog';
 import { PersonnelDirectoryPanel } from '../components/PersonnelDirectoryPanel';
 import { StaffProfileFormValues } from '../components/PersonnelFormModal';
+import { ReservationsPanel, ReservationFormPayload } from '../components/ReservationsPanel';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
@@ -75,6 +76,12 @@ interface AdminViewProps {
     reviews: Review[];
     auditLogs?: AuditLog[];
     reservations?: Reservation[];
+    reservationsLoading?: boolean;
+    reservationsError?: string | null;
+    onSaveReservation?: (payload: ReservationFormPayload) => Promise<boolean>;
+    onTransitionReservationStatus?: (reservation: Reservation, nextStatus: ReservationStatus) => Promise<boolean>;
+    onDeleteReservation?: (reservation: Reservation) => Promise<boolean>;
+    onPlaceOrderFromReservation?: (reservation: Reservation) => void;
     staffDirectory?: UserProfile[];
     roleDefinitions: RoleDefinition[];
     tasks?: Task[];
@@ -564,6 +571,12 @@ const AdminView: React.FC<AdminViewProps> = ({
     reviews,
     auditLogs = [],
     reservations = [],
+    reservationsLoading = false,
+    reservationsError = null,
+    onSaveReservation,
+    onTransitionReservationStatus,
+    onDeleteReservation,
+    onPlaceOrderFromReservation,
     staffDirectory = [],
     roleDefinitions,
     tasks = [],
@@ -1959,6 +1972,21 @@ const AdminView: React.FC<AdminViewProps> = ({
                          </div>
                          )}
                     </div>
+                )}
+
+                {activeSection === 'ADMIN_RESERVATIONS' && (
+                    <ReservationsPanel
+                        reservations={reservations}
+                        tables={tables}
+                        orders={orders}
+                        loading={reservationsLoading}
+                        error={reservationsError}
+                        currentUserRole={currentUserRole}
+                        onSaveReservation={onSaveReservation}
+                        onTransitionStatus={onTransitionReservationStatus}
+                        onDeleteReservation={onDeleteReservation}
+                        onPlaceOrder={onPlaceOrderFromReservation}
+                    />
                 )}
 
                 {activeSection === 'ADMIN_STAFF' && canManagePersonnel && (

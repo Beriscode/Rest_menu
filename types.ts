@@ -272,16 +272,31 @@ export interface Review {
 export enum ReservationStatus {
   PENDING = 'PENDING',
   CONFIRMED = 'CONFIRMED',
+  SEATED = 'SEATED',
+  COMPLETED = 'COMPLETED',
   CANCELLED = 'CANCELLED',
+  NO_SHOW = 'NO_SHOW',
 }
 
 export interface Reservation {
   id: string;
+  organizationId?: string;
+  customerId?: string;
   customerName: string;
+  customerPhone?: string;
+  customerEmail?: string;
   tableId: string;
+  tableNumber?: string;
   timestamp: number;
+  durationMinutes?: number;
   status: ReservationStatus;
   guests: number;
+  specialRequests?: string;
+  orderId?: string;
+  orderIds?: string[];
+  seatedAt?: number;
+  completedAt?: number;
+  updatedAt?: number;
 }
 
 export interface CartItem extends MenuItem {
@@ -300,6 +315,8 @@ export interface CartItem extends MenuItem {
 export interface Order {
   id: string;
   tableId?: string;
+  reservationId?: string;
+  partySize?: number;
   customerId?: string;
   customerName?: string;
   items: CartItem[];

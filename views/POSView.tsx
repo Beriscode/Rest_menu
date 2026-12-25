@@ -191,7 +191,8 @@ const POSView: React.FC<any> = ({
   menu, categories, cart, onItemClick, removeFromCart, updateCartQuantity, submitOrder, onClearCart, onOpenAssistant, user, selectedTable, onOpenTableMap,
   pendingGuestOrders = [], onApproveGuestOrder, onRejectGuestOrder, customerActiveOrders = [], submittedPayments = [], unpaidOrders = [],
   onCashierConfirmPayment, onGuestSubmitPayment, readyOrders = [], onServeOrder, onOpenHistory, onOpenLogout, hasPermission, securityError, clearSecurityError,
-  updateCartNote, onAddVoiceItems, onOpenScanner, initialCategoryParam, onConsumeCategoryParam, activeShift, onOpenShiftModal, organizationPlan = 'PRO'
+  updateCartNote, onAddVoiceItems, onOpenScanner, initialCategoryParam, onConsumeCategoryParam, activeShift, onOpenShiftModal, organizationPlan = 'PRO',
+  activeReservationContext, onClearReservationContext, isSubmittingOrder = false
 }) => {
   const isGuestRole = user.role === 'guest';
   const canCommitOrder = db.canWriteOrders(user.role);
@@ -648,10 +649,10 @@ const POSView: React.FC<any> = ({
         <Button 
           size="md"
           className={`w-full h-10 ${!canCommitOrder ? 'opacity-50 grayscale' : ''}`} 
-          disabled={cart.length === 0 || !canCommitOrder} 
-          onClick={() => { submitOrder(); if (isGuestRole) setGuestViewMode('ACTIVE'); }}
+          disabled={cart.length === 0 || !canCommitOrder || isSubmittingOrder} 
+          onClick={() => { if (isSubmittingOrder) return; submitOrder(); if (isGuestRole) setGuestViewMode('ACTIVE'); }}
         >
-          {isGuestRole ? 'Place Order' : 'Send Order'}
+          {isSubmittingOrder ? 'Sending...' : isGuestRole ? 'Place Order' : activeReservationContext ? 'Send Reservation Order' : 'Send Order'}
         </Button>
       </div>
     </div>
@@ -667,9 +668,27 @@ const POSView: React.FC<any> = ({
               <p className="text-xs text-muted-foreground truncate">
                 {isGuestRole 
                   ? (selectedTable ? `Guest Menu · Table ${selectedTable.number}` : 'Guest Menu · Table not linked') 
-                  : (selectedTable ? `Table ${selectedTable.number}` : 'Select a table to start an order')
+                  : activeReservationContext
+                    ? `Reservation: ${activeReservationContext.guestName} · ${activeReservationContext.partySize}p${selectedTable ? ` · Table ${selectedTable.number}` : ''}`
+                    : (selectedTable ? `Table ${selectedTable.number}` : 'Select a table to start an order')
                 }
               </p>
+              {!isGuestRole && activeReservationContext && (
+                <div className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                  <i className="fas fa-calendar-check text-[10px]"></i>
+                  <span>Linked to {activeReservationContext.guestName}</span>
+                  {onClearReservationContext && (
+                    <button
+                      type="button"
+                      onClick={onClearReservationContext}
+                      title="Detach reservation context"
+                      className="ml-0.5 text-emerald-700 hover:text-rose-600 cursor-pointer"
+                    >
+                      <i className="fas fa-times text-[10px]"></i>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
