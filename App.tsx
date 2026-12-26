@@ -35,7 +35,12 @@ import {
   ReservationStatus
 } from './types';
 import type { ReservationFormPayload } from './components/ReservationsPanel';
-import { doc as firestoreDoc, onSnapshot as firestoreOnSnapshot, updateDoc as firestoreUpdateDoc } from 'firebase/firestore';
+import {
+  doc as firestoreDoc,
+  onSnapshot as firestoreOnSnapshot,
+  updateDoc as firestoreUpdateDoc,
+  increment as firestoreIncrement
+} from 'firebase/firestore';
 import { db as firestoreDb } from './lib/firebase';
 import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
 import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from './lib/hostingCapabilities';
@@ -54,6 +59,8 @@ import { MockTenantSwitcher } from './components/MockTenantSwitcher';
 import { useRole } from './hooks/useRole';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { SettingsHubView } from './components/SettingsHubView';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { InitializationBlocker } from './components/InitializationBlocker';
 import { LoginScreen } from './components/LoginScreen';
@@ -77,7 +84,7 @@ import {
     ChapaPaymentCompletionPayload
 } from './components/Modals';
 import { QRScannerModal } from './components/QRScannerModal';
-import { ShiftDrawerModal, computeNetAdjustments } from './components/ShiftDrawerModal';
+import { ShiftDrawerModal, computeExpectedCash } from './components/ShiftDrawerModal';
 import { SplashScreen } from './components/RestMenuLogo';
 import { AppFooter } from './components/AppFooter';
 import { HelpGuideModal } from './components/HelpGuideModal';
@@ -181,14 +188,44 @@ const saveSessionShifts = (orgId: string | undefined | null, uid: string | undef
   } catch {}
 };
 
+const ALLOWED_SHIFT_ROLES = new Set([
+  'system_admin',
+  'owner',
+  'manager',
+  'supervisor',
+  'cashier',
+  'waiter',
+  'kitchen',
+  'viewer'
+]);
+
+const normalizeShiftRole = (role?: Role | string | null): string => {
+  const normalized = String(role || '').toLowerCase();
+  return ALLOWED_SHIFT_ROLES.has(normalized) ? normalized : 'waiter';
+};
+
+const canUseShiftControls = (role?: Role | string | null): boolean => {
+  const normalized = String(role || '').toLowerCase();
+  return Boolean(normalized && normalized !== 'guest' && normalized !== 'viewer');
+};
+
+const canForceCloseShiftRole = (role?: Role | string | null): boolean => {
+  const normalized = String(role || '').toLowerCase();
+  return ['owner', 'manager', 'system_admin'].includes(normalized);
+};
+
+const isPermissionDeniedError = (err: any): boolean =>
+  (err as any)?.code === 'permission-denied' ||
+  String(err?.message || '').includes('Missing or insufficient permissions');
+
 const mapShiftDoc = (doc: any): ShiftRecord => {
   const openingFloat = Number(doc.openingFloat || 0);
   const cashSalesTotal = Number(doc.cashSalesTotal || 0);
   const adjustments: CashDrawerAdjustment[] = Array.isArray(doc.adjustments) ? doc.adjustments : [];
   const expectedCash =
     typeof doc.expectedCash === 'number'
-      ? doc.expectedCash
-      : Math.max(0, openingFloat + cashSalesTotal + computeNetAdjustments(adjustments));
+      ? Math.max(0, Math.round(doc.expectedCash * 100) / 100)
+      : computeExpectedCash(openingFloat, cashSalesTotal, adjustments);
   return {
     id: doc.id,
     organizationId: doc.organizationId,
@@ -334,7 +371,7 @@ const App = () => {
   }, [user?.uid, user?.organizationId]);
 
   const activeUserShift = useMemo(() => {
-    if (!user?.uid || user.role === 'guest') return null;
+    if (!user?.uid || !canUseShiftControls(user.role)) return null;
     return (
       shifts.find(
         s =>
@@ -492,7 +529,6 @@ const App = () => {
     setAuditLogs(mock.auditLogs);
     setTasks(mock.tasks);
     setRoleDefinitions(DEFAULT_ROLES);
-    setShifts([]);
     setOrgProfile(mock.mockOrgProfile);
     setSubscriptionRecords([]);
   }, [
@@ -507,6 +543,12 @@ const App = () => {
     mock.tasks,
     mock.mockOrgProfile,
   ]);
+
+  // Reset mock session shifts only when tenant, role, mode, or seed resets (never on audit log appends)
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
+    setShifts([]);
+  }, [mock.isMockModeActive, mock.activeTenantId, mock.activeRole, mock.resetCounter]);
 
   useEffect(() => {
     if (mock.isMockModeActive) return;
@@ -1162,12 +1204,6 @@ const App = () => {
       saveSessionShifts(user.organizationId, user.uid, mapped);
     };
     const handleShiftsError = (err: any) => {
-      if (
-        (err as any)?.code === 'permission-denied' ||
-        String(err?.message || '').includes('Missing or insufficient permissions')
-      ) {
-        shiftWriteBlockedRef.current = true;
-      }
       console.warn('Shifts subscription fallback active:', err?.message || err);
       const cached = loadSessionShifts(user.organizationId, user.uid);
       if (cached.length > 0) {
@@ -1292,10 +1328,10 @@ const App = () => {
   }, [cleanDeepLinkUrlIfResolved]);
 
   const [isScannerOpen, setIsScannerOpen] = useState(false);
-  const [qrNotification, setQrNotification] = useState<{ message: string, type: 'success' | 'info' | 'error' } | null>(null);
+  const [qrNotification, setQrNotification] = useState<{ message: string, type: 'success' | 'info' | 'warning' | 'error' } | null>(null);
   const qrToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showQRToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
+  const showQRToast = useCallback((message: string, type: 'success' | 'info' | 'warning' | 'error' = 'success') => {
     setQrNotification({ message, type });
     if (qrToastTimerRef.current) {
       clearTimeout(qrToastTimerRef.current);
@@ -1367,6 +1403,7 @@ const App = () => {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isLocationOpen, setIsLocationOpen] = useState(false);
   const [isGuestReservationOpen, setIsGuestReservationOpen] = useState(false);
+  const [requestedInventorySubTab, setRequestedInventorySubTab] = useState<'STOCK' | 'ACCOUNTS_PAYABLE' | null>(null);
   const [mockLocations, setMockLocations] = useState<Record<string, PublicBusinessLocationDoc>>({});
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
@@ -1576,10 +1613,19 @@ const App = () => {
 
   useEffect(() => {
     if (isHistoryModalOpen && user?.organizationId) {
-      if (user.role === 'guest' && !auth?.currentUser) {
-        setHistoricalOrders(
-          activeOrders.filter(o => o.customerId === user.uid || (!o.customerId && o.customerName === user.name))
-        );
+      if (mock.isMockModeActive || (user.role === 'guest' && !auth?.currentUser) || !auth?.currentUser) {
+        let localHistory = activeOrders;
+        if (user.role === 'guest') {
+          localHistory = activeOrders.filter(o => o.customerId === user.uid || (!o.customerId && o.customerName === user.name));
+        } else {
+          const currentTable = tables.find(t => t.id === selectedTableId);
+          if (currentTable) {
+            localHistory = activeOrders.filter(o => o.tableId === currentTable.number);
+          } else {
+            localHistory = activeOrders.filter(o => o.status === OrderStatus.PAID || o.status === OrderStatus.CANCELLED);
+          }
+        }
+        setHistoricalOrders([...localHistory].sort((a, b) => b.timestamp - a.timestamp));
         return;
       }
 
@@ -1669,7 +1715,7 @@ const App = () => {
       
       fetchHistory();
     }
-  }, [isHistoryModalOpen, user, selectedTableId, tables, activeOrders]);
+  }, [isHistoryModalOpen, user, selectedTableId, tables, activeOrders, mock.isMockModeActive]);
 
   const historyOrders = historicalOrders;
 
@@ -1787,7 +1833,7 @@ const App = () => {
       }
       return false;
     }
-    if (view === 'PROFILE') return STAFF_VIEW_ACCESS.includes(targetUser.role);
+    if (view === 'PROFILE' || view === 'ADMIN_SETTINGS') return STAFF_VIEW_ACCESS.includes(targetUser.role);
     if (view === 'CUSTOMER') {
       if (targetUser.role === 'guest' || targetUser.role === 'viewer') return true;
       const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
@@ -2329,18 +2375,36 @@ const App = () => {
       showQRToast('Insufficient permissions to approve orders.', 'error');
       return;
     }
+    if (mock.isMockModeActive || o.id.startsWith('local_')) {
+      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.PENDING, updatedAt: Date.now() } : ord));
+      if (mock.isMockModeActive) {
+        mock.updateMockOrder(o.id, { status: OrderStatus.PENDING });
+      }
+      logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} approved guest request (local/mock).`);
+      showQRToast(`Order #${o.id.slice(-4)} approved.`, 'success');
+      return;
+    }
     await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.PENDING }, user.uid || 'SYSTEM');
     logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} approved guest request.`);
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleRejectGuestOrder = useCallback(async (o: Order) => {
     if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
       showQRToast('Insufficient permissions to reject orders.', 'error');
       return;
     }
+    if (mock.isMockModeActive || o.id.startsWith('local_')) {
+      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.CANCELLED, updatedAt: Date.now() } : ord));
+      if (mock.isMockModeActive) {
+        mock.updateMockOrder(o.id, { status: OrderStatus.CANCELLED });
+      }
+      logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} rejected guest request (local/mock).`);
+      showQRToast(`Order #${o.id.slice(-4)} rejected.`, 'info');
+      return;
+    }
     await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.CANCELLED }, user.uid || 'SYSTEM');
     logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} rejected guest request.`);
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleCashierConfirmPayment = useCallback(async (
     o: Order,
@@ -2355,6 +2419,49 @@ const App = () => {
   ) => {
     if (!user?.organizationId || !hasPermission(Permission.PROCESS_PAYMENTS)) {
       showQRToast('Insufficient permissions to process payments.', 'error');
+      return;
+    }
+    const settledPatch: Partial<Order> = {
+      status: OrderStatus.PAID,
+      paymentStatus: PaymentStatus.PAID,
+      paymentMethod: method,
+      txRef: meta?.txRef || o.txRef,
+      processorTransactionId: meta?.processorTransactionId || o.processorTransactionId,
+      paymentChannel: meta?.channel || o.paymentChannel,
+      currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD'),
+      updatedAt: Date.now()
+    };
+    if (mock.isMockModeActive || o.id.startsWith('local_')) {
+      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, ...settledPatch } : ord));
+      if (mock.isMockModeActive) {
+        mock.updateMockOrder(o.id, settledPatch);
+      }
+      setLastConfirmedOrder({ ...o, ...settledPatch });
+      if (method === 'CASH' && activeUserShift && activeUserShift.drawerEnabled) {
+        const saleAmount = Math.round(Math.max(0, Number(o.total || 0)) * 100) / 100;
+        if (saleAmount > 0) {
+          setShifts(prev => {
+            const next = prev.map(s => {
+              if (s.id !== activeUserShift.id) return s;
+              const nextCashSales = Math.round((Number(s.cashSalesTotal || 0) + saleAmount) * 100) / 100;
+              const nextExpected = computeExpectedCash(
+                s.openingFloat,
+                nextCashSales,
+                s.adjustments || []
+              );
+              return { ...s, cashSalesTotal: nextCashSales, expectedCash: nextExpected };
+            });
+            saveSessionShifts(user.organizationId, user.uid, next);
+            return next;
+          });
+        }
+      }
+      logAction('PAYMENT_CONFIRMED', 'Order', o.id, ActionOutcome.SUCCESS, `Settled locally via ${method}${meta?.txRef ? ` (${meta.txRef})` : ''}.`);
+      showQRToast(`Payment settled via ${method}!`, 'success');
+      return;
+    }
+    if (!auth?.currentUser) {
+      showQRToast('Your staff session has expired. Please sign in again to settle payments.', 'error');
       return;
     }
     try {
@@ -2382,39 +2489,39 @@ const App = () => {
         currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD')
       });
       if (method === 'CASH' && activeUserShift && activeUserShift.drawerEnabled) {
-        const saleAmount = Math.max(0, Number(o.total || 0));
+        const saleAmount = Math.round(Math.max(0, Number(o.total || 0)) * 100) / 100;
         if (saleAmount > 0) {
-          const nextCashSales = Number(activeUserShift.cashSalesTotal || 0) + saleAmount;
-          const nextExpected = Math.max(
-            0,
-            Number(activeUserShift.openingFloat || 0) +
-              nextCashSales +
-              computeNetAdjustments(activeUserShift.adjustments || [])
-          );
           setShifts(prev => {
-            const next = prev.map(s =>
-              s.id === activeUserShift.id
-                ? { ...s, cashSalesTotal: nextCashSales, expectedCash: nextExpected }
-                : s
-            );
+            const next = prev.map(s => {
+              if (s.id !== activeUserShift.id) return s;
+              const nextCashSales = Math.round((Number(s.cashSalesTotal || 0) + saleAmount) * 100) / 100;
+              const nextExpected = computeExpectedCash(
+                s.openingFloat,
+                nextCashSales,
+                s.adjustments || []
+              );
+              return { ...s, cashSalesTotal: nextCashSales, expectedCash: nextExpected };
+            });
             saveSessionShifts(user.organizationId, user.uid, next);
             return next;
           });
-          if (!activeUserShift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
-            firestore.shifts
-              .update(
-                user.organizationId,
-                activeUserShift.id,
-                { cashSalesTotal: nextCashSales, expectedCash: nextExpected },
-                user.uid || 'SYSTEM',
-                { silentOnPermissionDenied: true }
-              )
-              .catch(shiftErr => {
-                if ((shiftErr as any)?.code === 'permission-denied') {
-                  shiftWriteBlockedRef.current = true;
-                }
-                console.warn('[Shift] Cash sale sync skipped:', shiftErr?.message || shiftErr);
-              });
+          if (!mock.isMockModeActive && !activeUserShift.id.startsWith('local_') && firestoreDb && auth?.currentUser) {
+            const shiftRef = firestoreDoc(
+              firestoreDb,
+              'organizations',
+              user.organizationId,
+              'shifts',
+              activeUserShift.id
+            );
+            firestoreUpdateDoc(shiftRef, {
+              cashSalesTotal: firestoreIncrement(saleAmount),
+              expectedCash: firestoreIncrement(saleAmount),
+              updatedBy: user.uid || 'SYSTEM',
+              updatedAt: Date.now()
+            }).catch(shiftErr => {
+              console.warn('[Shift] Cash sale sync failed:', shiftErr?.message || shiftErr);
+              showQRToast('Payment settled, but shift cash drawer sync failed.', 'warning');
+            });
           }
         }
       }
@@ -2423,9 +2530,13 @@ const App = () => {
     } catch (error: any) {
       console.error('Payment and inventory posting failed:', error);
       logAction('PAYMENT_CONFIRMED', 'Order', o.id, ActionOutcome.FAILURE, error?.message);
-      showQRToast(error?.message || 'Payment settlement failed.', 'error');
+      const friendlyMessage =
+        error?.code === 'permission-denied' || String(error?.message || '').includes('Missing or insufficient permissions')
+          ? `Permission denied while settling order. Verify your account (${user.role}) is an active Owner, Manager, or Cashier in this organization.`
+          : error?.message || 'Payment settlement failed.';
+      showQRToast(friendlyMessage, 'error');
     }
-  }, [user, activeUserShift, logAction, showQRToast]);
+  }, [user, hasPermission, activeUserShift, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleChapaCompletion = useCallback(async (payload: ChapaPaymentCompletionPayload) => {
     if (!user?.organizationId) return;
@@ -2443,6 +2554,39 @@ const App = () => {
       let verifiedProcessorId = payload.processorTransactionId;
       let verifiedChannel = payload.channel;
       let verifiedMode = payload.mode;
+
+      if (mock.isMockModeActive || payload.order.id.startsWith('local_')) {
+        if (expectedAmount > 0 && Math.abs(Number(payload.amount || 0) - expectedAmount) > 0.01) {
+          showQRToast('Payment amount does not match the order total.', 'error');
+          setChapaTargetOrder(null);
+          return;
+        }
+        if (isStaffCashier) {
+          await handleCashierConfirmPayment(payload.order, 'CHAPA', {
+            txRef: verifiedTxRef,
+            processorTransactionId: verifiedProcessorId,
+            channel: verifiedChannel,
+            gateway: verifiedMode,
+            currency: 'ETB'
+          });
+        } else {
+          const mockSubmitPatch: Partial<Order> = {
+            paymentStatus: PaymentStatus.SUBMITTED,
+            paymentMethod: 'CHAPA',
+            txRef: verifiedTxRef,
+            processorTransactionId: verifiedProcessorId,
+            paymentChannel: verifiedChannel,
+            currency: 'ETB'
+          };
+          setActiveOrders(prev => prev.map(ord => ord.id === payload.order.id ? { ...ord, ...mockSubmitPatch } : ord));
+          if (mock.isMockModeActive) {
+            mock.updateMockOrder(payload.order.id, mockSubmitPatch);
+          }
+          showQRToast(`Chapa Sandbox verified (${verifiedTxRef}) in local demo mode.`, 'info');
+        }
+        setChapaTargetOrder(null);
+        return;
+      }
 
       if (auth?.currentUser) {
         if (!isServerApiEnabled()) {
@@ -2544,7 +2688,7 @@ const App = () => {
     } finally {
       setChapaTargetOrder(null);
     }
-  }, [user, hasPermission, handleCashierConfirmPayment, logAction, showQRToast]);
+  }, [user, hasPermission, handleCashierConfirmPayment, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleCreateTable = useCallback(async (newTable: Omit<Table, 'id'>): Promise<boolean> => {
     const trimmedNumber = String(newTable.number || '').trim();
@@ -3757,22 +3901,25 @@ const App = () => {
     openingFloat: number;
     notes: string;
   }) => {
-    if (!user?.organizationId || !user?.uid || user.role === 'guest') {
-      throw new Error('Staff authentication required to check in.');
+    if (!user?.organizationId || !user?.uid || !canUseShiftControls(user.role)) {
+      throw new Error('Active staff permissions are required to check in.');
     }
     if (activeUserShift) {
       throw new Error('You already have an active shift open.');
     }
 
     const now = Date.now();
-    const cleanFloat = params.drawerEnabled ? Math.max(0, Number(params.openingFloat || 0)) : 0;
+    const cleanFloat = params.drawerEnabled
+      ? Math.max(0, Math.round(Number(params.openingFloat || 0) * 100) / 100)
+      : 0;
     const cleanStation = params.stationName.trim() || 'Main Terminal';
     const cleanNotes = params.notes.trim();
+    const normalizedRole = normalizeShiftRole(user.role);
 
     const docPayload: Record<string, any> = {
       staffId: user.uid,
       staffName: user.name || 'Staff Member',
-      role: String(user.role),
+      role: normalizedRole,
       stationName: cleanStation,
       drawerEnabled: Boolean(params.drawerEnabled),
       status: 'ACTIVE',
@@ -3787,7 +3934,10 @@ const App = () => {
     if (cleanNotes) docPayload.notes = cleanNotes;
 
     let createdId = `local_shift_${now}`;
-    if (!shiftWriteBlockedRef.current && auth?.currentUser) {
+    let savedLocallyOnly = false;
+    let syncErrorMessage: string | null = null;
+
+    if (!mock.isMockModeActive && auth?.currentUser) {
       try {
         const created = await firestore.shifts.create(
           user.organizationId,
@@ -3797,13 +3947,19 @@ const App = () => {
         );
         if (created?.id) createdId = created.id;
       } catch (err: any) {
-        if (
-          (err as any)?.code === 'permission-denied' ||
-          String(err?.message || '').includes('Missing or insufficient permissions')
-        ) {
-          shiftWriteBlockedRef.current = true;
-          console.warn('[Shift] Firestore write blocked, using local session fallback:', err?.message || err);
+        if (isPermissionDeniedError(err)) {
+          savedLocallyOnly = true;
+          syncErrorMessage = err?.message || 'Permission denied';
+          console.warn('[Shift] Firestore write denied, using local session fallback:', syncErrorMessage);
         } else {
+          logAction(
+            'STAFF_CHECK_IN',
+            'Shift',
+            createdId,
+            ActionOutcome.FAILURE,
+            `Cloud check-in failed: ${err?.message || 'Network or server error'}.`
+          );
+          showQRToast(err?.message || 'Failed to check in. Please try again.', 'error');
           throw err;
         }
       }
@@ -3815,7 +3971,7 @@ const App = () => {
       staffId: user.uid,
       staffName: user.name || 'Staff Member',
       staffCode: user.staffCode,
-      role: user.role,
+      role: normalizedRole as Role,
       stationName: cleanStation,
       drawerEnabled: Boolean(params.drawerEnabled),
       status: ShiftStatus.ACTIVE,
@@ -3837,18 +3993,35 @@ const App = () => {
       return next;
     });
 
+    if (savedLocallyOnly) {
+      logAction(
+        'STAFF_CHECK_IN',
+        'Shift',
+        createdId,
+        ActionOutcome.FAILURE,
+        `Saved locally only at ${cleanStation} (${syncErrorMessage}).`
+      );
+      showQRToast('Checked in locally only — not synced to cloud.', 'warning');
+      return;
+    }
+
     logAction(
       'STAFF_CHECK_IN',
       'Shift',
       createdId,
       ActionOutcome.SUCCESS,
-      `Checked in at ${cleanStation}${params.drawerEnabled ? ` (Float ETB ${cleanFloat.toFixed(2)})` : ''}.`
+      `Checked in at ${cleanStation}${params.drawerEnabled ? ` (Float ETB ${cleanFloat.toFixed(2)})` : ''}${mock.isMockModeActive ? ' (mock)' : ''}.`
     );
-    showQRToast(`Checked in at ${cleanStation}.`, 'success');
-  }, [user, activeUserShift, logAction, showQRToast]);
+    showQRToast(
+      mock.isMockModeActive
+        ? `Checked in at ${cleanStation} (mock session).`
+        : `Checked in at ${cleanStation}.`,
+      'success'
+    );
+  }, [user, activeUserShift, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleToggleShiftBreak = useCallback(async (shift: ShiftRecord) => {
-    if (!user?.organizationId || !user?.uid) return;
+    if (!user?.organizationId || !user?.uid || !canUseShiftControls(user.role)) return;
     const now = Date.now();
     const isResuming = shift.status === ShiftStatus.ON_BREAK;
     const addedBreakMs = isResuming && shift.breakStartedAt ? Math.max(0, now - shift.breakStartedAt) : 0;
@@ -3856,6 +4029,7 @@ const App = () => {
     const nextStatus = isResuming ? ShiftStatus.ACTIVE : ShiftStatus.ON_BREAK;
     const nextBreakStartedAt = isResuming ? null : now;
 
+    const previousShifts = shifts;
     setShifts(prev => {
       const next = prev.map(s =>
         s.id === shift.id
@@ -3866,7 +4040,8 @@ const App = () => {
       return next;
     });
 
-    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+    let savedLocallyOnly = false;
+    if (!mock.isMockModeActive && !shift.id.startsWith('local_') && auth?.currentUser) {
       try {
         await firestore.shifts.update(
           user.organizationId,
@@ -3876,12 +4051,35 @@ const App = () => {
           { silentOnPermissionDenied: true }
         );
       } catch (err: any) {
-        if ((err as any)?.code === 'permission-denied') {
-          shiftWriteBlockedRef.current = true;
+        if (isPermissionDeniedError(err)) {
+          savedLocallyOnly = true;
+          console.warn('[Shift] Break status denied, saved locally only:', err?.message || err);
         } else {
-          console.warn('[Shift] Break status sync failed:', err?.message || err);
+          setShifts(previousShifts);
+          saveSessionShifts(user.organizationId, user.uid, previousShifts);
+          logAction(
+            'STAFF_BREAK_TOGGLED',
+            'Shift',
+            shift.id,
+            ActionOutcome.FAILURE,
+            `Failed to sync break toggle: ${err?.message || 'Unknown error'}.`
+          );
+          showQRToast(err?.message || 'Unable to update break status.', 'error');
+          throw err;
         }
       }
+    }
+
+    if (savedLocallyOnly) {
+      logAction(
+        'STAFF_BREAK_TOGGLED',
+        'Shift',
+        shift.id,
+        ActionOutcome.FAILURE,
+        'Break status saved locally only — permission denied.'
+      );
+      showQRToast('Saved locally only — not synced to cloud.', 'warning');
+      return;
     }
 
     logAction(
@@ -3889,33 +4087,34 @@ const App = () => {
       'Shift',
       shift.id,
       ActionOutcome.SUCCESS,
-      isResuming ? 'Resumed shift from break.' : 'Started shift break.'
+      `${isResuming ? 'Resumed shift from break' : 'Started shift break'}${mock.isMockModeActive ? ' (mock)' : ''}.`
     );
     showQRToast(isResuming ? 'Shift resumed.' : 'Break started.', 'info');
-  }, [user, logAction, showQRToast]);
+  }, [user, shifts, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleAddDrawerAdjustment = useCallback(async (
     shift: ShiftRecord,
     adjustment: { type: 'CASH_IN' | 'CASH_OUT' | 'SAFE_DROP'; amount: number; reason: string }
   ) => {
-    if (!user?.organizationId || !user?.uid) return;
+    if (!user?.organizationId || !user?.uid || !canUseShiftControls(user.role)) return;
     const now = Date.now();
+    const cleanAmount = Math.round(Number(adjustment.amount) * 100) / 100;
     const newAdj: CashDrawerAdjustment = {
       id: `adj_${now}_${Math.random().toString(36).slice(2, 7)}`,
       type: adjustment.type,
-      amount: Number(adjustment.amount),
+      amount: cleanAmount,
       reason: adjustment.reason.trim(),
       timestamp: now,
       recordedBy: user.name || user.uid
     };
     const nextAdjustments = [newAdj, ...(shift.adjustments || [])].slice(0, 100);
-    const nextExpectedCash = Math.max(
-      0,
-      Number(shift.openingFloat || 0) +
-        Number(shift.cashSalesTotal || 0) +
-        computeNetAdjustments(nextAdjustments)
+    const nextExpectedCash = computeExpectedCash(
+      shift.openingFloat,
+      shift.cashSalesTotal,
+      nextAdjustments
     );
 
+    const previousShifts = shifts;
     setShifts(prev => {
       const next = prev.map(s =>
         s.id === shift.id
@@ -3926,7 +4125,8 @@ const App = () => {
       return next;
     });
 
-    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+    let savedLocallyOnly = false;
+    if (!mock.isMockModeActive && !shift.id.startsWith('local_') && auth?.currentUser) {
       try {
         await firestore.shifts.update(
           user.organizationId,
@@ -3936,12 +4136,35 @@ const App = () => {
           { silentOnPermissionDenied: true }
         );
       } catch (err: any) {
-        if ((err as any)?.code === 'permission-denied') {
-          shiftWriteBlockedRef.current = true;
+        if (isPermissionDeniedError(err)) {
+          savedLocallyOnly = true;
+          console.warn('[Shift] Drawer adjustment denied, saved locally only:', err?.message || err);
         } else {
-          console.warn('[Shift] Drawer adjustment sync failed:', err?.message || err);
+          setShifts(previousShifts);
+          saveSessionShifts(user.organizationId, user.uid, previousShifts);
+          logAction(
+            'DRAWER_ADJUSTED',
+            'Shift',
+            shift.id,
+            ActionOutcome.FAILURE,
+            `Failed to sync drawer adjustment: ${err?.message || 'Unknown error'}.`
+          );
+          showQRToast(err?.message || 'Unable to record cash drawer entry.', 'error');
+          throw err;
         }
       }
+    }
+
+    if (savedLocallyOnly) {
+      logAction(
+        'DRAWER_ADJUSTED',
+        'Shift',
+        shift.id,
+        ActionOutcome.FAILURE,
+        `${adjustment.type} ETB ${cleanAmount.toFixed(2)} saved locally only — permission denied.`
+      );
+      showQRToast('Saved locally only — not synced to cloud.', 'warning');
+      return;
     }
 
     logAction(
@@ -3949,28 +4172,29 @@ const App = () => {
       'Shift',
       shift.id,
       ActionOutcome.SUCCESS,
-      `${adjustment.type} ETB ${Number(adjustment.amount).toFixed(2)} (${adjustment.reason.trim()}).`
+      `${adjustment.type} ETB ${cleanAmount.toFixed(2)} (${adjustment.reason.trim()})${mock.isMockModeActive ? ' (mock)' : ''}.`
     );
     showQRToast('Cash drawer entry recorded.', 'success');
-  }, [user, logAction, showQRToast]);
+  }, [user, shifts, mock.isMockModeActive, logAction, showQRToast]);
 
   const closeShiftInternal = useCallback(async (
     shift: ShiftRecord,
     targetStatus: ShiftStatus.COMPLETED | ShiftStatus.FORCE_CLOSED,
     params: { closingCash?: number; notes?: string }
   ) => {
-    if (!user?.organizationId || !user?.uid) return;
+    if (!user?.organizationId || !user?.uid || !canUseShiftControls(user.role)) {
+      throw new Error('Active staff permissions are required to close a shift.');
+    }
     const now = Date.now();
     const ongoingBreakMs =
       shift.status === ShiftStatus.ON_BREAK && shift.breakStartedAt
         ? Math.max(0, now - shift.breakStartedAt)
         : 0;
     const finalTotalBreakMs = Number(shift.totalBreakMs || 0) + ongoingBreakMs;
-    const finalExpectedCash = Math.max(
-      0,
-      Number(shift.openingFloat || 0) +
-        Number(shift.cashSalesTotal || 0) +
-        computeNetAdjustments(shift.adjustments || [])
+    const finalExpectedCash = computeExpectedCash(
+      shift.openingFloat,
+      shift.cashSalesTotal,
+      shift.adjustments || []
     );
 
     const updates: Record<string, any> = {
@@ -3984,12 +4208,14 @@ const App = () => {
     };
 
     if (shift.drawerEnabled) {
-      const counted = Math.max(
-        0,
-        typeof params.closingCash === 'number' ? params.closingCash : finalExpectedCash
-      );
+      const counted = Math.round(
+        Math.max(
+          0,
+          typeof params.closingCash === 'number' ? params.closingCash : finalExpectedCash
+        ) * 100
+      ) / 100;
       updates.closingCash = counted;
-      updates.cashVariance = Number((counted - finalExpectedCash).toFixed(2));
+      updates.cashVariance = Math.round((counted - finalExpectedCash) * 100) / 100;
     }
 
     const mergedNotes = params.notes?.trim()
@@ -4001,13 +4227,15 @@ const App = () => {
       updates.notes = mergedNotes.slice(0, 500);
     }
 
+    const previousShifts = shifts;
     setShifts(prev => {
       const next = prev.map(s => (s.id === shift.id ? { ...s, ...updates } : s));
       saveSessionShifts(user.organizationId, user.uid, next);
       return next;
     });
 
-    if (!shift.id.startsWith('local_') && !shiftWriteBlockedRef.current && auth?.currentUser) {
+    let savedLocallyOnly = false;
+    if (!mock.isMockModeActive && !shift.id.startsWith('local_') && auth?.currentUser) {
       try {
         await firestore.shifts.update(
           user.organizationId,
@@ -4017,12 +4245,35 @@ const App = () => {
           { silentOnPermissionDenied: true }
         );
       } catch (err: any) {
-        if ((err as any)?.code === 'permission-denied') {
-          shiftWriteBlockedRef.current = true;
+        if (isPermissionDeniedError(err)) {
+          savedLocallyOnly = true;
+          console.warn('[Shift] Check-out denied, saved locally only:', err?.message || err);
         } else {
-          console.warn('[Shift] Check-out sync failed:', err?.message || err);
+          setShifts(previousShifts);
+          saveSessionShifts(user.organizationId, user.uid, previousShifts);
+          logAction(
+            targetStatus === ShiftStatus.FORCE_CLOSED ? 'SHIFT_FORCE_CLOSED' : 'STAFF_CHECK_OUT',
+            'Shift',
+            shift.id,
+            ActionOutcome.FAILURE,
+            `Failed to sync shift close: ${err?.message || 'Unknown error'}.`
+          );
+          showQRToast(err?.message || 'Unable to close shift. Please try again.', 'error');
+          throw err;
         }
       }
+    }
+
+    if (savedLocallyOnly) {
+      logAction(
+        targetStatus === ShiftStatus.FORCE_CLOSED ? 'SHIFT_FORCE_CLOSED' : 'STAFF_CHECK_OUT',
+        'Shift',
+        shift.id,
+        ActionOutcome.FAILURE,
+        `${shift.staffName} shift closed locally only — permission denied.`
+      );
+      showQRToast('Saved locally only — not synced to cloud.', 'warning');
+      return;
     }
 
     logAction(
@@ -4034,7 +4285,7 @@ const App = () => {
         shift.drawerEnabled && typeof updates.cashVariance === 'number'
           ? ` (Variance ETB ${updates.cashVariance.toFixed(2)})`
           : ''
-      }.`
+      }${mock.isMockModeActive ? ' (mock)' : ''}.`
     );
     showQRToast(
       targetStatus === ShiftStatus.FORCE_CLOSED
@@ -4042,7 +4293,7 @@ const App = () => {
         : 'Checked out and finalized shift.',
       'success'
     );
-  }, [user, logAction, showQRToast]);
+  }, [user, shifts, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleCheckOutShift = useCallback(async (
     shift: ShiftRecord,
@@ -4057,11 +4308,16 @@ const App = () => {
     closingCash?: number,
     notes?: string
   ) => {
+    if (!canForceCloseShiftRole(user?.role)) {
+      const msg = 'Only owners, managers, or system admins can force-close shifts.';
+      showQRToast(msg, 'error');
+      throw new Error(msg);
+    }
     await closeShiftInternal(shift, ShiftStatus.FORCE_CLOSED, {
       closingCash,
-      notes: notes || `Force-closed by ${user?.name || 'Supervisor'}`
+      notes: notes || `Force-closed by ${user?.name || 'Manager'}`
     });
-  }, [closeShiftInternal, user?.name]);
+  }, [closeShiftInternal, user?.role, user?.name, showQRToast]);
 
   const toggleTheme = () => setTheme(prev => prev === 'light' ? 'dark' : 'light');
 
@@ -4136,7 +4392,7 @@ const App = () => {
          );
       }
       return (
-        <div className="min-h-[100dvh] flex flex-col bg-[#0a120e]">
+        <div className="min-h-[100dvh] flex flex-col bg-[#0b1120]">
           <div className="flex-1 flex flex-col">
             <SplashScreen message="Initializing workspace..." fullScreen={false} />
           </div>
@@ -4170,7 +4426,7 @@ const App = () => {
   }
 
   return (
-    <div className={`h-[100dvh] w-full flex overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0a120e] text-[#f0f5f1]' : 'bg-[#f4f7f4] text-[#0e1a13]'}`}>
+    <div className={`h-[100dvh] w-full flex overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
       {user && (
         <Sidebar 
           user={user} activeView={activeView} onChangeView={setActiveView} 
@@ -4182,7 +4438,7 @@ const App = () => {
           theme={theme}
           onToggleTheme={toggleTheme}
           activeShift={activeUserShift}
-          onOpenShiftModal={() => setIsShiftModalOpen(true)}
+          onOpenShiftModal={canUseShiftControls(user.role) ? () => setIsShiftModalOpen(true) : undefined}
           organizationPlan={orgProfile?.plan || 'PRO'}
           mockModeActive={mock.isMockModeActive}
           mockTier={mock.activeTier}
@@ -4198,36 +4454,37 @@ const App = () => {
       )}
 
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-      {/* Compact 48px Top Header Bar */}
+      {/* Compact 52px Top Header Bar */}
       {user && (
-        <header className="h-12 shrink-0 px-2.5 sm:px-3 md:px-4 bg-white dark:bg-[#0f1b15] border-b border-border flex items-center justify-between gap-2 z-30">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="h-[52px] shrink-0 px-3 md:px-5 bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden h-9 w-9 sm:h-8 sm:w-8 rounded-lg bg-slate-100 dark:bg-[#1a2c23] border border-border flex items-center justify-center text-slate-900 dark:text-slate-100 shrink-0 hover:bg-slate-200 dark:hover:bg-[#233a2e] cursor-pointer"
+              className="lg:hidden h-10 w-10 sm:h-9 sm:w-9 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-900 dark:text-slate-100 shrink-0 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
             >
               <i className="fas fa-bars text-xs"></i>
             </button>
-            <h1 className="text-sm sm:text-base font-semibold tracking-tight text-[#0e1a13] dark:text-white truncate">
-              {activeView === 'POS' && 'Terminal'}
-              {activeView === 'KDS' && 'Kitchen Display'}
+            <h1 className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              {activeView === 'POS' && 'Open POS'}
+              {activeView === 'KDS' && 'Kitchen'}
               {activeView === 'CUSTOMER' && RESTAURANT_NAME}
               {activeView === 'PROFILE' && 'User Profile'}
               {activeView === 'MAP_OVERLAY' && 'Floor Map'}
-              {activeView === 'ADMIN_FLOOR' && 'Floor Monitor'}
-              {activeView === 'ADMIN_SALES' && 'Sales Analytics'}
+              {activeView === 'ADMIN_FLOOR' && 'Tables'}
+              {activeView === 'ADMIN_SALES' && 'Sales Reports'}
               {activeView === 'ADMIN_INVENTORY' && 'Inventory'}
-              {activeView === 'ADMIN_MENU' && 'Menu Catalogue'}
+              {activeView === 'ADMIN_MENU' && 'Items & Menu'}
+              {activeView === 'ADMIN_SETTINGS' && 'Settings'}
               {activeView === 'ADMIN_AUDIT' && 'Audit Trail'}
               {activeView === 'ADMIN_FEEDBACK' && 'Guest Insights'}
               {activeView === 'ADMIN_RESERVATIONS' && 'Reservations'}
-              {activeView === 'ADMIN_STAFF' && 'Staff Directory'}
+              {activeView === 'ADMIN_STAFF' && 'Staff'}
               {activeView === 'ADMIN_APPROVALS' && 'Approvals'}
-              {activeView === 'ADMIN_ROLES' && 'Authority Matrix'}
-              {activeView === 'ADMIN_TASKS' && 'Task Board'}
-              {activeView === 'ADMIN_BILLING' && 'Billing & Plans'}
+              {activeView === 'ADMIN_ROLES' && 'Roles'}
+              {activeView === 'ADMIN_TASKS' && 'Tasks'}
+              {activeView === 'ADMIN_BILLING' && 'Subscription'}
             </h1>
           </div>
 
@@ -4236,19 +4493,19 @@ const App = () => {
               <button
                 type="button"
                 onClick={() => setActiveView('POS')}
-                aria-label="Order"
-                title="Order"
-                className={`h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                aria-label="Open POS"
+                title="Open POS"
+                className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
                   activeView === 'POS'
-                    ? 'bg-brand-600 text-white border-brand-700 dark:bg-[#84cc16] dark:text-[#0a140d] dark:border-[#65a30d]'
-                    : 'bg-white dark:bg-[#15241d] text-slate-900 dark:text-slate-100 border-border hover:border-brand-600 dark:hover:border-[#84cc16]'
+                    ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40'
+                    : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-blue-600'
                 }`}
               >
                 <i className="fas fa-cash-register text-xs"></i>
-                <span className="hidden sm:inline">Order</span>
+                <span className="hidden sm:inline">Open POS</span>
                 {(badges.pendingApprovals + badges.pendingPayments) > 0 && (
-                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums leading-none ${
-                    activeView === 'POS' ? 'bg-white text-brand-700 dark:bg-[#0a140d] dark:text-[#84cc16]' : 'bg-amber-700 text-white'
+                  <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums leading-none ${
+                    activeView === 'POS' ? 'bg-amber-900 text-white dark:bg-amber-300 dark:text-slate-950' : 'bg-rose-600 text-white'
                   }`}>
                     {badges.pendingApprovals + badges.pendingPayments}
                   </span>
@@ -4260,20 +4517,18 @@ const App = () => {
               <button
                 type="button"
                 onClick={() => setActiveView('ADMIN_APPROVALS')}
-                aria-label="Approve"
-                title="Approve"
-                className={`h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                aria-label="Approvals"
+                title="Approvals"
+                className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
                   activeView === 'ADMIN_APPROVALS'
-                    ? 'bg-brand-600 text-white border-brand-700 dark:bg-[#84cc16] dark:text-[#0a140d] dark:border-[#65a30d]'
-                    : 'bg-white dark:bg-[#15241d] text-slate-900 dark:text-slate-100 border-border hover:border-brand-600 dark:hover:border-[#84cc16]'
+                    ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40'
+                    : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-blue-600'
                 }`}
               >
                 <i className="fas fa-user-check text-xs"></i>
-                <span className="hidden sm:inline">Approve</span>
+                <span className="hidden sm:inline">Approvals</span>
                 {badges.pendingStaff > 0 && (
-                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums leading-none ${
-                    activeView === 'ADMIN_APPROVALS' ? 'bg-white text-brand-700 dark:bg-[#0a140d] dark:text-[#84cc16]' : 'bg-red-700 text-white'
-                  }`}>
+                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums leading-none bg-rose-600 text-white">
                     {badges.pendingStaff}
                   </span>
                 )}
@@ -4286,7 +4541,7 @@ const App = () => {
                 onClick={() => setIsAssistantOpen(true)}
                 aria-label="Open menu assistant"
                 title="Menu Assistant"
-                className="h-9 w-9 sm:h-8 sm:w-8 rounded-lg border border-border bg-white dark:bg-[#15241d] text-brand-700 dark:text-[#bef264] hover:border-brand-600 dark:hover:border-[#84cc16] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                className="min-h-[40px] w-10 sm:min-h-[36px] sm:w-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:border-blue-600 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
               >
                 <i className="fas fa-wand-magic-sparkles text-xs"></i>
               </button>
@@ -4297,9 +4552,9 @@ const App = () => {
               onClick={toggleTheme}
               aria-label="Toggle theme"
               title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="hidden sm:inline-flex h-8 w-8 rounded-lg border border-border bg-white dark:bg-[#15241d] text-slate-800 dark:text-slate-100 hover:border-brand-600 dark:hover:border-[#84cc16] items-center justify-center shrink-0 transition-colors cursor-pointer"
+              className="hidden sm:inline-flex min-h-[36px] w-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:border-blue-600 items-center justify-center shrink-0 transition-colors cursor-pointer"
             >
-              <i className={`fas ${theme === 'dark' ? 'fa-sun text-amber-300' : 'fa-moon text-brand-700'} text-xs`}></i>
+              <i className={`fas ${theme === 'dark' ? 'fa-sun text-amber-300' : 'fa-moon text-blue-700'} text-xs`}></i>
             </button>
           </div>
         </header>
@@ -4487,6 +4742,14 @@ const App = () => {
                     readyOrders={activeOrders.filter(o => o.status === OrderStatus.READY)}
                     onServeOrder={async (o: Order) => {
                         if (user?.organizationId) {
+                           if (mock.isMockModeActive || o.id.startsWith('local_')) {
+                              setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.SERVED, updatedAt: Date.now() } : ord));
+                              if (mock.isMockModeActive) {
+                                 mock.updateMockOrder(o.id, { status: OrderStatus.SERVED });
+                              }
+                              logAction('ORDER_SERVED', 'Order', o.id, ActionOutcome.SUCCESS, 'Served locally (mock/local).');
+                              return;
+                           }
                            await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.SERVED }, user.uid || 'SYSTEM');
                            logAction('ORDER_SERVED', 'Order', o.id, ActionOutcome.SUCCESS);
                         }
@@ -4498,7 +4761,7 @@ const App = () => {
                     securityError={securityError}
                     clearSecurityError={() => setSecurityError(null)}
                     activeShift={activeUserShift}
-                    onOpenShiftModal={() => setIsShiftModalOpen(true)}
+                    onOpenShiftModal={canUseShiftControls(user.role) ? () => setIsShiftModalOpen(true) : undefined}
                     organizationPlan={orgProfile?.plan || 'PRO'}
                     activeReservationContext={activeReservationContext}
                     onClearReservationContext={() => setActiveReservationContext(null)}
@@ -4515,13 +4778,41 @@ const App = () => {
                           if (s === OrderStatus.PREPARING) {
                               updates.preparingStartedAt = Date.now();
                           }
+                          if (mock.isMockModeActive || id.startsWith('local_')) {
+                              setActiveOrders(prev => prev.map(ord => ord.id === id ? { ...ord, ...updates } : ord));
+                              if (mock.isMockModeActive) {
+                                  mock.updateMockOrder(id, updates);
+                              }
+                              return;
+                          }
                           await firestore.orders.update(user.organizationId, id, updates, user.uid || 'SYSTEM');
                       }
                   }} userRole={user.role} hasPermission={hasPermission} />
                 </ProtectedRoute>
               )}
 
-              {activeView.startsWith('ADMIN') && (
+              {activeView === 'ADMIN_SETTINGS' && (
+                <ProtectedRoute user={user} allowedRoles={STAFF_VIEW_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
+                  <SettingsHubView
+                    user={user}
+                    organizationProfile={orgProfile}
+                    roleDefinitions={roleDefinitions}
+                    menu={menu}
+                    orders={activeOrders}
+                    onNavigate={(targetView, options) => {
+                      if (options?.inventorySubTab) {
+                        setRequestedInventorySubTab(options.inventorySubTab);
+                      }
+                      setActiveView(targetView);
+                    }}
+                    onOpenLocation={() => setIsLocationOpen(true)}
+                    onOpenHelp={() => setIsHelpOpen(true)}
+                    onNotify={(message, tone) => showQRToast(message, tone === 'error' ? 'error' : 'success')}
+                  />
+                </ProtectedRoute>
+              )}
+
+              {activeView.startsWith('ADMIN') && activeView !== 'ADMIN_SETTINGS' && (
                 <ProtectedRoute
                   user={user}
                   allowedRoles={activeView === 'ADMIN_RESERVATIONS' ? RESERVATIONS_ACCESS : ADMIN_ACCESS}
@@ -4530,6 +4821,8 @@ const App = () => {
                   {canAccessView(activeView, user) ? (
                   <AdminView 
                     activeSection={activeView} orders={activeOrders} menu={menu} categories={categories}
+                    initialInventorySubTab={requestedInventorySubTab}
+                    onConsumeInventorySubTab={() => setRequestedInventorySubTab(null)}
                     ingredients={ingredients} tables={tables} reviews={[]} auditLogs={auditLogs} 
                     reservations={reservations}
                     reservationsLoading={reservationsLoading}
@@ -4682,7 +4975,7 @@ const App = () => {
                     onProfileUpdate={(updated) => setUser(updated)}
                     activeShift={activeUserShift}
                     recentShifts={shifts}
-                    onOpenShiftModal={() => setIsShiftModalOpen(true)}
+                    onOpenShiftModal={canUseShiftControls(user.role) ? () => setIsShiftModalOpen(true) : undefined}
                   />
                 </ProtectedRoute>
               )}
@@ -4762,10 +5055,20 @@ const App = () => {
         <AppFooter
           onOpenLocation={() => setIsLocationOpen(true)}
           onOpenHelp={() => setIsHelpOpen(true)}
-          className={user && (activeView === 'POS' || activeView === 'CUSTOMER') ? 'pb-16 lg:pb-2.5' : ''}
+          className={user && user.role !== 'guest' ? 'pb-20 md:pb-2.5' : (user && activeView === 'CUSTOMER' ? 'pb-16 lg:pb-2.5' : '')}
         />
       </main>
       </div>
+
+      {user && user.role !== 'guest' && (
+        <MobileBottomNav
+          activeView={activeView}
+          userRole={user.role}
+          roleDefinitions={roleDefinitions}
+          onChangeView={setActiveView}
+          badges={badges}
+        />
+      )}
 
       <Suspense fallback={
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm">
@@ -4799,11 +5102,11 @@ const App = () => {
                     onConfirm={user.role === 'guest' ? handleResetSession : handleLogout} 
                     userRole={user.role}
                     hasActiveOrders={guestActiveOrders.length > 0}
-                    activeShift={user.role !== 'guest' ? activeUserShift : null}
-                    onOpenShiftModal={() => {
+                    activeShift={canUseShiftControls(user.role) ? activeUserShift : null}
+                    onOpenShiftModal={canUseShiftControls(user.role) ? () => {
                       setIsLogoutModalOpen(false);
                       setIsShiftModalOpen(true);
-                    }}
+                    } : undefined}
                 />
                 <CustomerHistoryModal isOpen={isHistoryModalOpen} onClose={() => setIsHistoryModalOpen(false)} orders={historyOrders} />
                 <QRScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} onScan={handleQRScan} />
@@ -4815,7 +5118,7 @@ const App = () => {
                     organizationId={user.organizationId}
                     onSuccess={handleChapaCompletion}
                 />
-                {user.role !== 'guest' && (
+                {canUseShiftControls(user.role) && (
                   <ShiftDrawerModal
                     isOpen={isShiftModalOpen}
                     onClose={() => setIsShiftModalOpen(false)}
@@ -4864,6 +5167,8 @@ const App = () => {
           <div className={`p-4 rounded-2xl shadow-2xl border flex items-center gap-3 ${
             qrNotification.type === 'success' 
               ? 'bg-emerald-500 text-white border-emerald-400' 
+              : qrNotification.type === 'warning'
+              ? 'bg-amber-500 text-slate-950 border-amber-400'
               : qrNotification.type === 'error' 
               ? 'bg-rose-500 text-white border-rose-450' 
               : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-700'
@@ -4871,7 +5176,7 @@ const App = () => {
             <i className={`fas ${
               qrNotification.type === 'success' 
                 ? 'fa-circle-check' 
-                : qrNotification.type === 'error' 
+                : qrNotification.type === 'warning' || qrNotification.type === 'error'
                 ? 'fa-triangle-exclamation' 
                 : 'fa-circle-info'
             } text-lg`}></i>

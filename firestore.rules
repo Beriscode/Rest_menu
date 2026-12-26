@@ -576,8 +576,12 @@ service cloud.firestore {
 
       match /payments/{paymentId} {
         allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgStaff(orgId));
-        allow write: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || (isOrgActive(orgId) && hasAnyRole(orgId, ['owner', 'cashier']))
+        allow create, update: if isAuthenticated() && isValidId(orgId) && isValidId(paymentId) &&
+          (!('organizationId' in request.resource.data) || request.resource.data.organizationId == orgId) && (
+            isSuperAdmin() || (isOrgActive(orgId) && hasAnyRole(orgId, ['owner', 'manager', 'cashier']))
+          );
+        allow delete: if isAuthenticated() && isValidId(orgId) && isValidId(paymentId) && (
+          isSuperAdmin() || (isOrgActive(orgId) && isOrgOwner(orgId))
         );
       }
 
@@ -666,10 +670,11 @@ service cloud.firestore {
       }
 
       match /inventoryPostings/{postingId} {
-        allow read: if isSuperAdmin() || isOrgStaff(orgId);
-        allow create, update: if request.resource.data.organizationId == orgId &&
+        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgStaff(orgId));
+        allow create, update: if isAuthenticated() && isValidId(orgId) && isValidId(postingId) &&
+          request.resource.data.organizationId == orgId &&
           (isSuperAdmin() || (isOrgActive(orgId) && isOrgStaff(orgId)));
-        allow delete: if isSuperAdmin();
+        allow delete: if isAuthenticated() && isValidId(orgId) && isValidId(postingId) && isSuperAdmin();
       }
 
       match /purchaseOrders/{poId} {

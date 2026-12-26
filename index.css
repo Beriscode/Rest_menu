@@ -3,49 +3,49 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --app-border: #d0dbd2;
-  --app-muted-foreground: #475569;
+  --app-border: #e2e8f0;
+  --app-muted-foreground: #64748b;
   --app-surface: #ffffff;
-  --app-bg: #f4f7f4;
-  --app-fg: #0e1a13;
+  --app-bg: #f4f6f9;
+  --app-fg: #0f172a;
 }
 
 .dark {
-  --app-border: #263830;
+  --app-border: #1e293b;
   --app-muted-foreground: #94a3b8;
-  --app-surface: #0f1b15;
-  --app-bg: #0a120e;
-  --app-fg: #f0f5f1;
+  --app-surface: #0f172a;
+  --app-bg: #0b1120;
+  --app-fg: #f8fafc;
 }
 
 @theme {
   --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
 
-  /* Ethio telecom Zemen Gebeya-inspired high-contrast emerald palette */
-  --color-brand-50: #eef8f0;
-  --color-brand-100: #d5f0da;
-  --color-brand-200: #ade0b8;
-  --color-brand-300: #77c98a;
-  --color-brand-400: #3ba859;
-  --color-brand-500: #15803d;
-  --color-brand-600: #0f6a2e;
-  --color-brand-700: #0b5324;
-  --color-brand-800: #08401c;
-  --color-brand-900: #062e14;
-  --color-brand-950: #041d0c;
+  /* Unified hospitality POS royal blue brand palette */
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-300: #93c5fd;
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #2563eb;
+  --color-brand-600: #1d4ed8;
+  --color-brand-700: #1e40af;
+  --color-brand-800: #1e3a8a;
+  --color-brand-900: #172554;
+  --color-brand-950: #0f172a;
 
   --color-border: var(--app-border);
   --color-muted-foreground: var(--app-muted-foreground);
   --color-surface: var(--app-surface);
 
-  --color-zemen-lime: #84cc16;
-  --color-zemen-lime-strong: #65a30d;
+  --color-zemen-lime: #f59e0b;
+  --color-zemen-lime-strong: #d97706;
   --color-zemen-gold: #b45309;
-  --color-zemen-ink: #0e1a13;
+  --color-zemen-ink: #0f172a;
 
-  --shadow-premium: 0 8px 20px -8px rgba(10, 26, 16, 0.1), 0 2px 6px -2px rgba(10, 26, 16, 0.05);
-  --shadow-glow: 0 6px 16px -6px rgba(15, 106, 46, 0.32), 0 2px 4px rgba(15, 106, 46, 0.16);
-  --shadow-glow-sm: 0 3px 10px -3px rgba(15, 106, 46, 0.25);
+  --shadow-premium: 0 6px 20px -8px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+  --shadow-glow: 0 6px 16px -6px rgba(29, 78, 216, 0.28), 0 2px 4px rgba(29, 78, 216, 0.14);
+  --shadow-glow-sm: 0 3px 10px -3px rgba(29, 78, 216, 0.22);
   --shadow-glass: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 
   --animate-pulse-fast: pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -74,7 +74,7 @@
   }
 
   body {
-    @apply bg-[#f4f7f4] text-[#0e1a13] dark:bg-[#0a120e] dark:text-[#f0f5f1] text-[13px] leading-snug transition-colors duration-150;
+    @apply bg-[#f4f6f9] text-slate-900 dark:bg-[#0b1120] dark:text-slate-100 text-[13px] leading-snug transition-colors duration-150;
   }
 
   button:focus-visible,
@@ -82,7 +82,7 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid #0f6a2e;
+    outline: 2px solid #1d4ed8;
     outline-offset: 2px;
   }
 
@@ -91,7 +91,7 @@
   .dark input:focus-visible,
   .dark select:focus-visible,
   .dark textarea:focus-visible {
-    outline: 2px solid #84cc16;
+    outline: 2px solid #60a5fa;
     outline-offset: 2px;
   }
 }

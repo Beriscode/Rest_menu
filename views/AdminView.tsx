@@ -39,9 +39,11 @@ import { AccountsPayablePanel } from '../components/AccountsPayablePanel';
 import { CategoryManagerModal, CategoryFormPayload } from '../components/CategoryManagerModal';
 import { MenuItemFormModal, MenuItemFormPayload } from '../components/MenuItemFormModal';
 import { TableFormModal, TableFormPayload } from '../components/TableFormModal';
+import { SalesReportsPanel } from '../components/SalesReportsPanel';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
+import { auth } from '../lib/firebase';
 import { FoodCostService, MonthlyCOGSResult, MenuItemProfitabilityRecord, TopPerformingItemsResult, MenuItemProfitabilityResult } from '../services/foodCostService';
 import { ForecastingService, ScenarioParameters, ForecastingReport, ForecastItem } from '../services/forecastingService';
 import { ProcurementIntelligenceService, ProcurementDashboard, ProcurementItemReport, ABCAnalysis } from '../services/procurementIntelligenceService';
@@ -135,6 +137,8 @@ interface AdminViewProps {
     currentUserPhone?: string;
     onBillingActivated?: (plan: OrganizationPlan, status: OrganizationStatus) => void;
     mockMode?: AdminViewMockModeProps;
+    initialInventorySubTab?: 'STOCK' | 'ACCOUNTS_PAYABLE' | null;
+    onConsumeInventorySubTab?: () => void;
 }
 
 const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
@@ -631,7 +635,9 @@ const AdminView: React.FC<AdminViewProps> = ({
     currentUserName,
     currentUserPhone,
     onBillingActivated,
-    mockMode
+    mockMode,
+    initialInventorySubTab,
+    onConsumeInventorySubTab
 }) => {
     const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
     const [staffRegError, setStaffRegError] = useState<string | null>(null);
@@ -641,6 +647,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [shiftFilter, setShiftFilter] = useState<'ACTIVE' | 'ALL'>('ACTIVE');
     const [forceClosingShiftId, setForceClosingShiftId] = useState<string | null>(null);
     const [forceCloseCashInput, setForceCloseCashInput] = useState<string>('');
+    const [forceCloseError, setForceCloseError] = useState<string | null>(null);
     const [isForceClosing, setIsForceClosing] = useState<boolean>(false);
 
     // Billing & Subscription States
@@ -777,6 +784,12 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     // Inventory Reconciliation Sub-section States
     const [inventorySubTab, setInventorySubTab] = useState<'STOCK' | 'RECONCILIATION' | 'PROCUREMENT' | 'RECEIVING' | 'SUPPLIERS' | 'PURCHASE_ORDERS' | 'ACCOUNTS_PAYABLE'>('STOCK');
+    useEffect(() => {
+        if (initialInventorySubTab) {
+            setInventorySubTab(initialInventorySubTab);
+            onConsumeInventorySubTab?.();
+        }
+    }, [initialInventorySubTab, onConsumeInventorySubTab]);
     const [reconciliationReport, setReconciliationReport] = useState<InventoryHealthReport | null>(null);
     const [isReconciliationLoading, setIsReconciliationLoading] = useState(false);
     const [reconciliationError, setReconciliationError] = useState<string | null>(null);
@@ -791,9 +804,27 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [isRetryingMap, setIsRetryingMap] = useState<Record<string, boolean>>({});
     const [reconciliationActionLogs, setReconciliationActionLogs] = useState<Array<{ id: string; timestamp: number; type: string; message: string; status: 'SUCCESS' | 'FAILURE' }>>([]);
 
+    const isMockOrSignedOut = Boolean(mockMode) || !auth?.currentUser;
+
     const handleRunReconciliation = async (force: boolean = false) => {
         if (!organizationId) {
             setReconciliationError("Session organization ID is missing.");
+            return;
+        }
+
+        if (isMockOrSignedOut) {
+            const paidCount = orders.filter(o => o.paymentStatus === 'PAID' || o.status === 'PAID' || o.status === 'CLOSED').length;
+            setReconciliationError(null);
+            setReconciliationReport({
+                totalPaidOrders: paidCount,
+                totalPostedOrders: paidCount,
+                failedPostings: 0,
+                strandedOrders: 0,
+                orphanedLedgers: 0,
+                reconciliationScore: 100,
+                findings: [],
+                generatedAt: Date.now()
+            });
             return;
         }
 
@@ -816,6 +847,10 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     const handleInspectPosting = async (postingId: string) => {
         if (!organizationId) return;
+        if (isMockOrSignedOut) {
+            setReconciliationError('Ledger posting inspection requires a live signed-in organization.');
+            return;
+        }
         try {
             setReconciliationError(null);
             const doc = await firestore.inventoryPostings.getById(organizationId, postingId);
@@ -831,6 +866,19 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     const handleRetryPosting = async (orderId: string) => {
         if (!organizationId) return;
+        if (isMockOrSignedOut) {
+            setReconciliationActionLogs(prev => [
+                {
+                    id: String(Date.now()),
+                    timestamp: Date.now(),
+                    type: 'RETRY_FAILURE',
+                    message: 'Recovery is unavailable in Mock Test Mode.',
+                    status: 'FAILURE'
+                },
+                ...prev
+            ]);
+            return;
+        }
 
         setIsRetryingMap(prev => ({ ...prev, [orderId]: true }));
         try {
@@ -949,10 +997,15 @@ const AdminView: React.FC<AdminViewProps> = ({
         if (inventorySubTab === 'RECONCILIATION' && !reconciliationReport && !isReconciliationLoading) {
             handleRunReconciliation(true);
         }
-    }, [inventorySubTab, organizationId]);
+    }, [inventorySubTab, organizationId, isMockOrSignedOut]);
     const handleRunProcurement = async (force: boolean = false) => {
         if (!organizationId) {
             setProcurementError("Session organization ID is missing.");
+            return;
+        }
+
+        if (isMockOrSignedOut) {
+            setProcurementError('Procurement intelligence requires a live signed-in organization.');
             return;
         }
 
@@ -978,10 +1031,10 @@ const AdminView: React.FC<AdminViewProps> = ({
     };
 
     useEffect(() => {
-        if (inventorySubTab === 'PROCUREMENT' && !procurementDashboard && !isProcurementLoading && organizationId) {
+        if (inventorySubTab === 'PROCUREMENT' && !procurementDashboard && !isProcurementLoading && organizationId && !isMockOrSignedOut) {
             handleRunProcurement(true);
         }
-    }, [inventorySubTab, organizationId]);
+    }, [inventorySubTab, organizationId, isMockOrSignedOut]);
 
     const [editingRole, setEditingRole] = useState<RoleDefinition | null>(null);
     const [isRoleModalOpen, setIsRoleModalOpen] = useState(false);
@@ -992,6 +1045,10 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [isLowStockModalOpen, setIsLowStockModalOpen] = useState(false);
     const [taskedIngredients, setTaskedIngredients] = useState<Record<string, boolean>>({});
     const [menuFilter, setMenuFilter] = useState<'ALL' | 'UNAVAILABLE' | 'HIDDEN'>('ALL');
+    const [menuSubTab, setMenuSubTab] = useState<'ITEMS' | 'CATEGORIES'>('ITEMS');
+    const [menuSearch, setMenuSearch] = useState<string>('');
+    const [openMenuOverflowId, setOpenMenuOverflowId] = useState<string | null>(null);
+    const [brokenMenuImages, setBrokenMenuImages] = useState<Record<string, boolean>>({});
 
     // Sales Subsections, Capital Costs & Revenue Dashboard State
     const [activeSalesSubTab, setActiveSalesSubTab] = useState<'P_L' | 'ORDER_VOLUME' | 'CATEGORY' | 'PRODUCT' | 'BALANCE_SHEET' | 'P_L_STATEMENT' | 'LEDGER' | 'FOOD_COST_ENGINE'>('P_L');
@@ -1022,7 +1079,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     const [isCalculatingProfit, setIsCalculatingProfit] = useState(false);
 
     const runMonthlyCogsCalculation = async () => {
-        if (!organizationId) return;
+        if (!organizationId || isMockOrSignedOut) return;
         setIsCalculatingCogs(true);
         try {
             const prevMonthVal = cogsMonth === 1 ? 12 : cogsMonth - 1;
@@ -1042,7 +1099,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     };
 
     const runProfitabilityAndPerformersCalculation = async () => {
-        if (!organizationId) return;
+        if (!organizationId || isMockOrSignedOut) return;
         setIsCalculatingProfit(true);
         try {
             const startStr = `${profitStartDate}T00:00:00`;
@@ -1081,12 +1138,12 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     // Calculate automatically when tab changes or parameters change (safe & reactive)
     useEffect(() => {
-        if (activeSalesSubTab === 'FOOD_COST_ENGINE' && organizationId) {
+        if (activeSalesSubTab === 'FOOD_COST_ENGINE' && organizationId && !isMockOrSignedOut) {
             runMonthlyCogsCalculation();
             runProfitabilityAndPerformersCalculation();
             handleRunReconciliation(); // Populate reconciliation findings for executive dashboard!
         }
-    }, [activeSalesSubTab, organizationId, cogsYear, cogsMonth, profitStartDate, profitEndDate]);
+    }, [activeSalesSubTab, organizationId, isMockOrSignedOut, cogsYear, cogsMonth, profitStartDate, profitEndDate]);
     
     // MenuItem Custom Cost mappings (cost price of ingredients / preparation)
     const [menuItemCosts, setMenuItemCosts] = useState<Record<string, number>>({
@@ -1542,10 +1599,21 @@ const AdminView: React.FC<AdminViewProps> = ({
     }, [staffDirectory]);
 
     const filteredMenu = useMemo(() => {
-        if (menuFilter === 'UNAVAILABLE') return menu.filter(m => m.status === MenuItemStatus.UNAVAILABLE);
-        if (menuFilter === 'HIDDEN') return menu.filter(m => !m.visible_to_guest);
-        return menu;
-    }, [menu, menuFilter]);
+        const q = menuSearch.trim().toLowerCase();
+        return menu.filter(m => {
+            if (menuFilter === 'UNAVAILABLE' && m.status !== MenuItemStatus.UNAVAILABLE) return false;
+            if (menuFilter === 'HIDDEN' && m.visible_to_guest) return false;
+            if (q) {
+                const catName = categories.find(c => c.id === m.categoryId)?.name?.toLowerCase() || '';
+                const matches =
+                    m.name.toLowerCase().includes(q) ||
+                    (m.description || '').toLowerCase().includes(q) ||
+                    catName.includes(q);
+                if (!matches) return false;
+            }
+            return true;
+        });
+    }, [menu, menuFilter, menuSearch, categories]);
 
     const revenue = useMemo(() => orders.filter(o => o.paymentStatus === 'PAID').reduce((acc, o) => acc + o.total, 0), [orders]);
     const paidOrdersCount = orders.filter(o => o.paymentStatus === 'PAID').length;
@@ -1735,29 +1803,31 @@ const AdminView: React.FC<AdminViewProps> = ({
 
     return (
         <div className="max-w-5xl mx-auto space-y-4 w-full page-transition select-none">
-            <header className="px-4 py-3 rounded-xl flex flex-wrap justify-between items-center gap-3 bg-white dark:bg-[#0e1b14] border border-border">
+            <header className="px-4 py-3.5 rounded-2xl flex flex-wrap justify-between items-center gap-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
                 <div className="min-w-0">
-                  <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white flex items-center gap-2 leading-tight">
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2 leading-tight">
                       <span className="truncate">
-                      {activeSection === 'ADMIN_FLOOR' && 'Floor Monitor'}
-                      {activeSection === 'ADMIN_SALES' && 'Sales Analytics'}
-                      {activeSection === 'ADMIN_INVENTORY' && 'Inventory Node'}
-                      {activeSection === 'ADMIN_MENU' && 'Catalogue Console'}
+                      {activeSection === 'ADMIN_FLOOR' && 'Tables & Floor'}
+                      {activeSection === 'ADMIN_SALES' && 'Sales Reports'}
+                      {activeSection === 'ADMIN_INVENTORY' && 'Inventory & Procurement'}
+                      {activeSection === 'ADMIN_MENU' && 'Items & Menu'}
                       {activeSection === 'ADMIN_AUDIT' && 'Audit Trail'}
                       {activeSection === 'ADMIN_FEEDBACK' && 'Guest Insights'}
                       {activeSection === 'ADMIN_RESERVATIONS' && 'Reservations'}
-                      {activeSection === 'ADMIN_STAFF' && 'Staff Directory'}
-                      {activeSection === 'ADMIN_APPROVALS' && 'Personnel Uplink Control'}
-                      {activeSection === 'ADMIN_ROLES' && 'Authority Matrix'}
-                      {activeSection === 'ADMIN_TASKS' && 'Task Board'}
-                      {activeSection === 'ADMIN_BILLING' && 'Billing & Plans'}
+                      {activeSection === 'ADMIN_STAFF' && 'Staff'}
+                      {activeSection === 'ADMIN_APPROVALS' && 'Approvals'}
+                      {activeSection === 'ADMIN_ROLES' && 'Roles'}
+                      {activeSection === 'ADMIN_TASKS' && 'Tasks'}
+                      {activeSection === 'ADMIN_BILLING' && 'Subscription'}
                       </span>
-                      <span className="w-2 h-2 shrink-0 rounded-full bg-brand-600 dark:bg-[#84cc16]"></span>
+                      <span className="w-2 h-2 shrink-0 rounded-full bg-blue-700 dark:bg-amber-400"></span>
                   </h2>
-                  <p className="text-xs text-muted-foreground mt-0.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                       {mockMode
                           ? `${mockMode.tenantName} · ${mockMode.activeTier.toUpperCase()} Plan · Branch: ${mockMode.activeBranch}`
-                          : 'Authenticated Security Uplink Verified'}
+                          : activeSection === 'ADMIN_MENU'
+                          ? `${menu.length} items · ${categories.length} categories`
+                          : 'Manage your restaurant operations and branch records'}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 items-center">
@@ -1813,35 +1883,15 @@ const AdminView: React.FC<AdminViewProps> = ({
                                             ? `Basic limit reached (${menu.length}/${mockMode.entitlements.maxRecords}). Upgrade to Pro.`
                                             : 'Add a mock tenant-scoped menu record'
                                     }
-                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors border whitespace-nowrap shrink-0 bg-brand-600 hover:bg-brand-700 border-brand-600 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                    className="min-h-[40px] sm:min-h-[36px] px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold transition-colors border whitespace-nowrap shrink-0 bg-blue-700 hover:bg-blue-800 border-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                     <i className={`fas ${menu.length >= mockMode.entitlements.maxRecords ? 'fa-lock' : 'fa-plus'} text-xs`}></i>
-                                    Add Record ({menu.length}/{Number.isFinite(mockMode.entitlements.maxRecords) ? mockMode.entitlements.maxRecords : '∞'})
-                                </button>
-                            )}
-                            {canManageMenu && onSaveCategory && (
-                                <button
-                                    type="button"
-                                    onClick={() => setIsCategoryModalOpen(true)}
-                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors border whitespace-nowrap shrink-0 bg-white dark:bg-[#13211a] hover:bg-slate-50 dark:hover:bg-[#1a2c23] border-slate-300 dark:border-[#334b3f] text-slate-800 dark:text-slate-100 cursor-pointer"
-                                >
-                                    <i className="fas fa-tags text-xs"></i>
-                                    Categories
-                                </button>
-                            )}
-                            {canManageMenu && onCreateMenuItem && (
-                                <button
-                                    type="button"
-                                    disabled={Boolean(mockMode && menu.length >= mockMode.entitlements.maxRecords)}
-                                    onClick={openCreateMenuItem}
-                                    className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors border whitespace-nowrap shrink-0 bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                                >
-                                    <i className="fas fa-plus text-xs"></i>
-                                    Add Menu Item
+                                    Add ({menu.length}/{Number.isFinite(mockMode.entitlements.maxRecords) ? mockMode.entitlements.maxRecords : '∞'})
                                 </button>
                             )}
                             {canManageMenu && (
                                 <button
+                                    type="button"
                                     onClick={() => {
                                         if (!canUseAiDigitizer) {
                                             setBillingError('AI Menu Digitizer requires Operations Pro or Enterprise Sovereign plan.');
@@ -1849,31 +1899,21 @@ const AdminView: React.FC<AdminViewProps> = ({
                                         }
                                         setIsDigitizationModalOpen(true);
                                     }}
-                                    className={`h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${canUseAiDigitizer ? 'bg-indigo-700 border-indigo-700 hover:bg-indigo-800 text-white' : 'bg-slate-100 dark:bg-[#13211a] border-border text-slate-700 dark:text-slate-300'}`}
+                                    className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${canUseAiDigitizer ? 'bg-indigo-700 border-indigo-700 hover:bg-indigo-800 text-white' : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}`}
                                     title={canUseAiDigitizer ? 'AI Menu Digitizer' : 'Requires PRO or ENTERPRISE plan'}
                                 >
                                     <i className="fas fa-wand-magic-sparkles text-xs"></i>
-                                    {canUseAiDigitizer ? 'AI Digitize Menu' : 'AI Digitize (PRO+)'}
+                                    {canUseAiDigitizer ? 'AI Scan' : 'AI Scan (Pro)'}
                                 </button>
                             )}
                             <button 
+                                type="button"
                                 onClick={() => openQRGenerator()}
-                                className="h-8 px-3 bg-[#0e1a13] border border-[#0e1a13] hover:bg-brand-700 dark:bg-brand-600 dark:border-[#84cc16]/40 dark:hover:bg-brand-500 text-white rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                className="min-h-[40px] sm:min-h-[36px] px-3 bg-slate-900 hover:bg-slate-800 dark:bg-blue-700 dark:hover:bg-blue-600 text-white rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
                                 <i className="fas fa-qrcode text-xs"></i>
                                 Generate QR
                             </button>
-                            <div className="flex bg-slate-100 dark:bg-[#13211a] p-0.5 rounded-lg border border-border">
-                                {(['ALL', 'UNAVAILABLE', 'HIDDEN'] as const).map(f => (
-                                    <button 
-                                        key={f}
-                                        onClick={() => setMenuFilter(f)}
-                                        className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${menuFilter === f ? 'bg-white dark:bg-brand-600 text-slate-900 dark:text-white shadow-sm' : 'text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'}`}
-                                    >
-                                        {f}
-                                    </button>
-                                ))}
-                            </div>
                         </div>
                     )}
                 </div>
@@ -1882,14 +1922,14 @@ const AdminView: React.FC<AdminViewProps> = ({
             <div className="space-y-4 w-full min-w-0">
                 {activeSection === 'ADMIN_FLOOR' && (
                     <div className="w-full space-y-4 pb-6">
-                        <div className="bg-white dark:bg-[#0e1b14] p-4 rounded-xl border border-border flex flex-col md:flex-row justify-between items-start md:items-center gap-3 animate-in fade-in duration-300">
+                        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-3 animate-in fade-in duration-300">
                             <div>
-                                <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight text-slate-900 dark:text-white flex items-center gap-3">
-                                    <i className="fas fa-layer-group text-brand-600 dark:text-[#84cc16]"></i>
-                                    Tables & Dining Stations Configuration
+                                <h3 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
+                                    <i className="fas fa-chair text-blue-700 dark:text-blue-400"></i>
+                                    Tables &amp; Dining Stations
                                 </h3>
-                                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-1.5">
-                                    Manage physical station capacity, monitor real-time dining state, and produce direct guest QR ordering overlays
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                    Manage station capacity, dining status, and guest QR codes
                                 </p>
                             </div>
                             <div className="flex flex-wrap gap-2 self-stretch md:self-auto shrink-0">
@@ -1897,18 +1937,19 @@ const AdminView: React.FC<AdminViewProps> = ({
                                     <button
                                         type="button"
                                         onClick={() => { setEditingTable(null); setIsTableModalOpen(true); }}
-                                        className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center gap-2 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-sm justify-center flex-1 md:flex-none"
+                                        className="min-h-[40px] px-4 bg-blue-700 hover:bg-blue-800 text-white rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors cursor-pointer shadow-sm justify-center flex-1 md:flex-none whitespace-nowrap"
                                     >
                                         <i className="fas fa-plus text-xs"></i>
                                         Add Table
                                     </button>
                                 )}
                                 <button
+                                    type="button"
                                     onClick={() => openQRGenerator('TABLE')}
-                                    className="px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white rounded-xl flex items-center gap-2 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-sm justify-center flex-1 md:flex-none"
+                                    className="min-h-[40px] px-4 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors cursor-pointer shadow-sm justify-center flex-1 md:flex-none whitespace-nowrap"
                                 >
-                                    <i className="fas fa-qrcode text-sm"></i>
-                                    Master Table QR Linker
+                                    <i className="fas fa-qrcode text-xs"></i>
+                                    Table QR Codes
                                 </button>
                             </div>
                         </div>
@@ -2309,51 +2350,80 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                                                         {isOpenShift && onForceCloseShift && (
                                                             isEditingForceClose ? (
-                                                                <div className="flex items-center gap-2">
-                                                                    {shift.drawerEnabled && (
-                                                                        <input
-                                                                            type="number"
-                                                                            min="0"
-                                                                            step="0.01"
-                                                                            placeholder="Counted ETB"
-                                                                            value={forceCloseCashInput}
-                                                                            onChange={e => setForceCloseCashInput(e.target.value)}
-                                                                            className="w-28 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-white"
-                                                                        />
-                                                                    )}
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={isForceClosing}
-                                                                        onClick={async () => {
-                                                                            setIsForceClosing(true);
-                                                                            try {
-                                                                                const parsedCash = shift.drawerEnabled
-                                                                                    ? Number(forceCloseCashInput || shift.expectedCash || 0)
-                                                                                    : undefined;
-                                                                                await onForceCloseShift(shift, parsedCash, 'Force-closed by supervisor/manager.');
+                                                                <div className="flex flex-col items-start lg:items-end gap-1">
+                                                                    <div className="flex items-center gap-2">
+                                                                        {shift.drawerEnabled && (
+                                                                            <input
+                                                                                type="number"
+                                                                                min="0"
+                                                                                step="0.01"
+                                                                                placeholder="Counted ETB"
+                                                                                value={forceCloseCashInput}
+                                                                                onChange={e => {
+                                                                                    setForceCloseCashInput(e.target.value);
+                                                                                    if (forceCloseError) setForceCloseError(null);
+                                                                                }}
+                                                                                className="w-28 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                                                                            />
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={isForceClosing}
+                                                                            onClick={async () => {
+                                                                                setForceCloseError(null);
+                                                                                let parsedCash: number | undefined;
+                                                                                if (shift.drawerEnabled) {
+                                                                                    if (forceCloseCashInput.trim() === '') {
+                                                                                        setForceCloseError('Enter counted cash (or 0.00).');
+                                                                                        return;
+                                                                                    }
+                                                                                    const val = Number(forceCloseCashInput);
+                                                                                    if (!Number.isFinite(val) || val < 0) {
+                                                                                        setForceCloseError('Enter a valid non-negative amount.');
+                                                                                        return;
+                                                                                    }
+                                                                                    parsedCash = Math.round(val * 100) / 100;
+                                                                                }
+                                                                                setIsForceClosing(true);
+                                                                                try {
+                                                                                    await onForceCloseShift(shift, parsedCash, 'Force-closed by supervisor/manager.');
+                                                                                    setForceClosingShiftId(null);
+                                                                                    setForceCloseError(null);
+                                                                                } catch (err: any) {
+                                                                                    setForceCloseError(err?.message || 'Failed to force-close shift.');
+                                                                                } finally {
+                                                                                    setIsForceClosing(false);
+                                                                                }
+                                                                            }}
+                                                                            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[9px] font-black uppercase tracking-wider disabled:opacity-50"
+                                                                        >
+                                                                            Confirm
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={isForceClosing}
+                                                                            onClick={() => {
                                                                                 setForceClosingShiftId(null);
-                                                                            } finally {
-                                                                                setIsForceClosing(false);
-                                                                            }
-                                                                        }}
-                                                                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[9px] font-black uppercase tracking-wider disabled:opacity-50"
-                                                                    >
-                                                                        Confirm
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setForceClosingShiftId(null)}
-                                                                        className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200 text-[9px] font-black uppercase"
-                                                                    >
-                                                                        Cancel
-                                                                    </button>
+                                                                                setForceCloseError(null);
+                                                                            }}
+                                                                            className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200 text-[9px] font-black uppercase disabled:opacity-50"
+                                                                        >
+                                                                            Cancel
+                                                                        </button>
+                                                                    </div>
+                                                                    {forceCloseError && (
+                                                                        <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                                                            {forceCloseError}
+                                                                        </p>
+                                                                    )}
                                                                 </div>
                                                             ) : (
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => {
                                                                         setForceClosingShiftId(shift.id);
-                                                                        setForceCloseCashInput(String(Number(shift.expectedCash || 0).toFixed(2)));
+                                                                        setForceCloseError(null);
+                                                                        setForceCloseCashInput(Number(shift.expectedCash || 0).toFixed(2));
                                                                     }}
                                                                     className="px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 text-[9px] font-black uppercase tracking-wider"
                                                                 >
@@ -2506,56 +2576,31 @@ const AdminView: React.FC<AdminViewProps> = ({
                     <div className="w-full space-y-4 pb-6">
                         {/* Sub-tab selection with RBAC controls */}
                         {['system_admin', 'owner', 'manager'].includes(currentUserRole || '') && (
-                            <div className="flex gap-4 mb-8 border-b border-slate-100/80 dark:border-slate-800 pb-5 px-1 shrink-0">
-                                <button
-                                    onClick={() => setInventorySubTab('STOCK')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'STOCK' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-boxes-stacked mr-2.5"></i>
-                                    Food Stock Control
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('RECONCILIATION')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'RECONCILIATION' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-arrows-spin mr-2.5"></i>
-                                    Posting Reconciliation
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('PROCUREMENT')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'PROCUREMENT' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-satellite-dish mr-2.5"></i>
-                                    Procurement Intelligence
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('RECEIVING')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'RECEIVING' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-truck-loading mr-2.5"></i>
-                                    Goods Receiving
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('SUPPLIERS')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'SUPPLIERS' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-building-user mr-2.5"></i>
-                                    Suppliers
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('PURCHASE_ORDERS')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'PURCHASE_ORDERS' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-file-invoice mr-2.5"></i>
-                                    Purchase Orders
-                                </button>
-                                <button
-                                    onClick={() => setInventorySubTab('ACCOUNTS_PAYABLE')}
-                                    className={`px-8 py-3.5 rounded-2xl text-[10px] uppercase font-black tracking-widest transition-all duration-300 ${inventorySubTab === 'ACCOUNTS_PAYABLE' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-955 shadow-lg shadow-slate-900/10 dark:shadow-none scale-[1.02]' : 'text-slate-400 dark:text-slate-505 hover:text-slate-700 dark:hover:text-slate-350 bg-slate-50 dark:bg-slate-955'}`}
-                                >
-                                    <i className="fas fa-money-check-dollar mr-2.5"></i>
-                                    Accounts Payable
-                                </button>
+                            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2 border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+                                {[
+                                    { id: 'STOCK' as const, label: 'Stock', icon: 'fa-boxes-stacked', title: 'Food Stock Control' },
+                                    { id: 'RECONCILIATION' as const, label: 'Reconcile', icon: 'fa-arrows-spin', title: 'Posting Reconciliation' },
+                                    { id: 'PROCUREMENT' as const, label: 'Insights', icon: 'fa-satellite-dish', title: 'Procurement Intelligence' },
+                                    { id: 'RECEIVING' as const, label: 'GRN', icon: 'fa-truck-loading', title: 'Goods Receiving' },
+                                    { id: 'SUPPLIERS' as const, label: 'Suppliers', icon: 'fa-building-user', title: 'Suppliers' },
+                                    { id: 'PURCHASE_ORDERS' as const, label: 'POs', icon: 'fa-file-invoice', title: 'Purchase Orders' },
+                                    { id: 'ACCOUNTS_PAYABLE' as const, label: 'AP', icon: 'fa-money-check-dollar', title: 'Accounts Payable' },
+                                ].map((tab) => (
+                                    <button
+                                        key={tab.id}
+                                        type="button"
+                                        title={tab.title}
+                                        onClick={() => setInventorySubTab(tab.id)}
+                                        className={`min-h-[40px] sm:min-h-[36px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors border cursor-pointer ${
+                                            inventorySubTab === tab.id
+                                                ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40'
+                                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-blue-400 hover:text-slate-900 dark:hover:text-white'
+                                        }`}
+                                    >
+                                        <i className={`fas ${tab.icon} text-xs`}></i>
+                                        <span>{tab.label}</span>
+                                    </button>
+                                ))}
                             </div>
                         )}
 
@@ -3493,130 +3538,340 @@ const AdminView: React.FC<AdminViewProps> = ({
                 )}
 
                 {activeSection === 'ADMIN_MENU' && (
-                    <div className="w-full space-y-4 pb-6">
-                         {mockMode && menu.length >= mockMode.entitlements.maxRecords && (
-                             <LimitReachedBanner
-                                 title="Record Limit Reached"
-                                 usageLabel={`${menu.length}/${mockMode.entitlements.maxRecords} records`}
-                                 message={`${mockMode.tenantName} is on the Basic plan (max ${mockMode.entitlements.maxRecords} tenant records). Creating new items is blocked until you upgrade to Pro.`}
-                                 onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
-                             />
-                         )}
-                         {menu.length === 0 ? (
-                             <div className="h-full flex flex-col items-center justify-center py-16 px-4 text-center">
-                                 <i className="fas fa-book-open text-6xl sm:text-7xl mb-6 text-brand-600/50 dark:text-[#84cc16]/50"></i>
-                                 <p className="text-lg sm:text-xl font-black uppercase tracking-[0.2em] text-slate-700 dark:text-slate-200">Catalogue Void</p>
-                                 <p className="mt-3 text-sm font-semibold max-w-sm text-slate-600 dark:text-slate-300 leading-relaxed">Initialize the catalogue by digitizing a physical menu or creating entries manually.</p>
-                             </div>
-                         ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 animate-in fade-in duration-500">
-                                {filteredMenu.map(item => {
-                                    const isAvailable = item.status === MenuItemStatus.AVAILABLE;
-                                    const isDigitized = item.id.includes('digitized');
+                    <div className="w-full space-y-4 pb-20 md:pb-8">
+                        {mockMode && menu.length >= mockMode.entitlements.maxRecords && (
+                            <LimitReachedBanner
+                                title="Record Limit Reached"
+                                usageLabel={`${menu.length}/${mockMode.entitlements.maxRecords} records`}
+                                message={`${mockMode.tenantName} is on the Basic plan (max ${mockMode.entitlements.maxRecords} tenant records). Creating new items is blocked until you upgrade to Pro.`}
+                                onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
+                            />
+                        )}
+
+                        {/* Underline Tab Switcher: Items | Categories */}
+                        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm px-4 pt-1 flex items-center justify-between gap-4">
+                            <div className="flex items-center gap-6">
+                                {[
+                                    { id: 'ITEMS' as const, label: 'Items', count: menu.length },
+                                    { id: 'CATEGORIES' as const, label: 'Categories', count: categories.length },
+                                ].map((tab) => {
+                                    const active = menuSubTab === tab.id;
                                     return (
-                                        <div key={item.id} className={`bg-white dark:bg-[#0e1b14] p-5 rounded-3xl border transition-all duration-300 flex flex-col relative group ${isAvailable ? 'border-slate-200 dark:border-[#263830] shadow-sm hover:border-brand-600/50 dark:hover:border-[#84cc16]/50' : 'border-slate-300 dark:border-[#263830] bg-slate-100/80 dark:bg-[#0c1611] opacity-90'}`}>
-                                            {isDigitized && (
-                                                <div className="absolute -top-2.5 -right-2 z-10 px-2.5 py-1 bg-brand-600 text-white text-[10px] font-bold uppercase tracking-wider rounded-lg shadow-sm">
-                                                    AI Ingested
-                                                </div>
-                                            )}
-                                            <div className="flex gap-4 mb-4">
-                                                <div className="relative shrink-0">
-                                                    <img src={item.image} className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover shadow-sm" alt="" />
-                                                    {!isAvailable && (
-                                                        <div className="absolute inset-0 bg-slate-950/60 rounded-2xl flex items-center justify-center">
-                                                            <i className="fas fa-ban text-white text-xl"></i>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                                <div className="flex-1 min-w-0 flex flex-col">
-                                                    <h4 className="font-black text-slate-900 dark:text-white uppercase leading-tight text-base sm:text-lg mb-1 truncate">{item.name}</h4>
-                                                    <p className="text-[11px] font-bold text-brand-700 dark:text-[#84cc16] uppercase tracking-wider mb-auto truncate">
-                                                        {categories.find(c => c.id === item.categoryId)?.name || 'Uncategorized'}
-                                                    </p>
-                                                    <div className="flex flex-wrap items-center gap-2 mt-3">
-                                                        <button 
-                                                            disabled={!canManageMenu || Boolean(togglingMenuMap[`avail_${item.id}`])}
-                                                            onClick={async () => {
-                                                                if (!onToggleAvailability || togglingMenuMap[`avail_${item.id}`]) return;
-                                                                setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: true }));
-                                                                try {
-                                                                    await onToggleAvailability(item.id);
-                                                                } finally {
-                                                                    setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: false }));
-                                                                }
-                                                            }}
-                                                            className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isAvailable ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-600' : 'bg-slate-200 dark:bg-[#13211a] text-slate-700 dark:text-slate-300 border-slate-300 dark:border-[#334b3f]'}`}
-                                                        >
-                                                            {isAvailable ? 'Active' : 'Off-Line'}
-                                                        </button>
-                                                        <button 
-                                                            disabled={!canManageMenu || Boolean(togglingMenuMap[`vis_${item.id}`])}
-                                                            onClick={async () => {
-                                                                if (!onToggleGuestVisibility || togglingMenuMap[`vis_${item.id}`]) return;
-                                                                setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: true }));
-                                                                try {
-                                                                    await onToggleGuestVisibility(item.id);
-                                                                } finally {
-                                                                    setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: false }));
-                                                                }
-                                                            }}
-                                                            className={`w-9 h-9 flex items-center justify-center rounded-lg border transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${item.visible_to_guest ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-500' : 'bg-slate-100 dark:bg-[#13211a] text-slate-700 dark:text-slate-300 border-slate-300 dark:border-[#334b3f]'}`}
-                                                            title={item.visible_to_guest ? "Visible to Guests" : "Hidden from Guests"}
-                                                        >
-                                                            <i className={`fas ${item.visible_to_guest ? 'fa-eye' : 'fa-eye-slash'}`}></i>
-                                                        </button>
-                                                        <button 
-                                                            onClick={() => openQRGenerator('ITEM', item.id)}
-                                                            className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-300 dark:border-[#334b3f] bg-slate-100 dark:bg-[#13211a] text-slate-700 hover:text-brand-700 dark:text-slate-200 dark:hover:text-[#84cc16] transition-all cursor-pointer"
-                                                            title="Generate Item QR Code"
-                                                        >
-                                                            <i className="fas fa-qrcode"></i>
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 line-clamp-2 mb-4 leading-relaxed">{item.description}</p>
-                                            <div className="mt-auto pt-3 border-t border-slate-200 dark:border-[#263830] flex flex-wrap justify-between items-center gap-2">
-                                                <span className="text-lg font-black text-slate-900 dark:text-white tracking-tight tabular-nums">ETB {item.price.toFixed(2)}</span>
-                                                {canManageMenu && (onUpdateMenuItem || onCreateMenuItem || onDeleteMenuItem) && (
-                                                    <div className="flex items-center gap-2">
-                                                        {onCreateMenuItem && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => openDuplicateMenuItem(item)}
-                                                                className="text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:text-brand-700 dark:hover:text-[#84cc16] transition-colors cursor-pointer"
-                                                                title="Duplicate menu item"
-                                                            >
-                                                                Copy
-                                                            </button>
-                                                        )}
-                                                        {onUpdateMenuItem && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => openEditMenuItem(item)}
-                                                                className="text-[11px] font-bold uppercase text-brand-700 dark:text-[#84cc16] hover:underline transition-colors cursor-pointer"
-                                                            >
-                                                                Edit
-                                                            </button>
-                                                        )}
-                                                        {onDeleteMenuItem && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setMenuItemToDelete(item)}
-                                                                className="text-[11px] font-bold uppercase text-rose-600 dark:text-rose-400 hover:underline transition-colors cursor-pointer"
-                                                            >
-                                                                Delete
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
+                                        <button
+                                            key={tab.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setMenuSubTab(tab.id);
+                                                setOpenMenuOverflowId(null);
+                                            }}
+                                            className={`min-h-[44px] pb-2.5 pt-2 text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                                                active
+                                                    ? 'border-blue-700 text-blue-700 dark:border-amber-400 dark:text-amber-300'
+                                                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                            }`}
+                                        >
+                                            <span>{tab.label}</span>
+                                            <span className={`text-xs font-semibold tabular-nums ${active ? 'text-blue-700 dark:text-amber-300' : 'text-slate-400'}`}>
+                                                {tab.count}
+                                            </span>
+                                        </button>
                                     );
                                 })}
                             </div>
-                         )}
+                        </div>
+
+                        {/* Search Bar + Action Pills */}
+                        {menuSubTab === 'ITEMS' ? (
+                            <>
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                                    <div className="relative flex-1 min-w-0">
+                                        <i className="fas fa-search text-xs text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                                        <input
+                                            type="search"
+                                            value={menuSearch}
+                                            onChange={(e) => setMenuSearch(e.target.value)}
+                                            placeholder="Search items or categories..."
+                                            className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm text-sm text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-blue-600"
+                                        />
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        {canManageMenu && onCreateMenuItem && (
+                                            <button
+                                                type="button"
+                                                disabled={Boolean(mockMode && menu.length >= mockMode.entitlements.maxRecords)}
+                                                onClick={openCreateMenuItem}
+                                                className="min-h-[42px] px-4 rounded-full bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                                            >
+                                                <i className="fas fa-plus text-xs"></i>
+                                                Add Item
+                                            </button>
+                                        )}
+                                        {canManageMenu && onSaveCategory && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsCategoryModalOpen(true)}
+                                                className="min-h-[42px] px-4 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                            >
+                                                <i className="fas fa-arrow-up-down text-xs"></i>
+                                                Reorder
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                                    {([
+                                        { id: 'ALL', label: 'All' },
+                                        { id: 'UNAVAILABLE', label: 'Unavailable' },
+                                        { id: 'HIDDEN', label: 'Hidden from Guest' },
+                                    ] as const).map((f) => (
+                                        <button
+                                            key={f.id}
+                                            type="button"
+                                            onClick={() => setMenuFilter(f.id)}
+                                            className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                                menuFilter === f.id
+                                                    ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40'
+                                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-blue-300'
+                                            }`}
+                                        >
+                                            {f.label}
+                                        </button>
+                                    ))}
+                                </div>
+
+                                {filteredMenu.length === 0 ? (
+                                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col items-center justify-center py-14 px-4 text-center">
+                                        <i className="fas fa-utensils text-4xl mb-4 text-blue-700/40 dark:text-blue-400/40"></i>
+                                        <p className="text-base font-bold text-slate-900 dark:text-white">
+                                            {menu.length === 0 ? 'No menu items yet' : 'No matching items'}
+                                        </p>
+                                        <p className="mt-1.5 text-xs max-w-sm text-slate-500 dark:text-slate-400">
+                                            {menu.length === 0
+                                                ? 'Create your first dish manually or scan a printed menu with AI.'
+                                                : 'Try clearing your search term or switching the availability filter.'}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-2.5 animate-in fade-in duration-300">
+                                        {filteredMenu.map(item => {
+                                            const isAvailable = item.status === MenuItemStatus.AVAILABLE;
+                                            const categoryName = categories.find(c => c.id === item.categoryId)?.name || 'Uncategorized';
+                                            const trimmedImage = item.image?.trim() || '';
+                                            const imgBroken = Boolean(brokenMenuImages[item.id] || !trimmedImage);
+                                            const overflowOpen = openMenuOverflowId === item.id;
+                                            return (
+                                                <div
+                                                    key={item.id}
+                                                    className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm px-3.5 py-3 flex items-center gap-3 relative transition-colors hover:border-blue-300 dark:hover:border-blue-700 ${overflowOpen ? 'z-20' : ''}`}
+                                                >
+                                                    {/* Square Thumbnail */}
+                                                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shrink-0 relative flex items-center justify-center">
+                                                        {imgBroken ? (
+                                                            <i className="fas fa-utensils text-slate-400 text-base" aria-hidden="true"></i>
+                                                        ) : (
+                                                            <img
+                                                                src={trimmedImage}
+                                                                alt={item.name}
+                                                                loading="lazy"
+                                                                referrerPolicy="no-referrer"
+                                                                onError={() => setBrokenMenuImages(prev => ({ ...prev, [item.id]: true }))}
+                                                                className="w-full h-full object-cover"
+                                                            />
+                                                        )}
+                                                        {!isAvailable && (
+                                                            <div className="absolute inset-0 bg-slate-950/55 flex items-center justify-center">
+                                                                <i className="fas fa-ban text-white text-xs"></i>
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Main Info */}
+                                                    <div className="flex-1 min-w-0">
+                                                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                                            {item.name}
+                                                        </p>
+                                                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                                            {categoryName}
+                                                            {!item.visible_to_guest && ' · Hidden'}
+                                                        </p>
+                                                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+                                                            <span className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                                                                ETB {Number(item.price || 0).toFixed(2)}
+                                                            </span>
+                                                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                                                                <span className={`w-2 h-2 rounded-full ${isAvailable ? 'bg-emerald-500' : 'bg-rose-500'}`}></span>
+                                                                {isAvailable ? 'Available' : 'Unavailable'}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Quick Edit + Overflow Menu */}
+                                                    <div className="flex items-center gap-1 shrink-0 relative">
+                                                        {canManageMenu && onUpdateMenuItem && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditMenuItem(item)}
+                                                                aria-label={`Edit ${item.name}`}
+                                                                title="Edit item"
+                                                                className="w-10 h-10 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/60 text-slate-500 hover:text-blue-700 dark:text-slate-400 dark:hover:text-blue-300 inline-flex items-center justify-center transition-colors cursor-pointer"
+                                                            >
+                                                                <i className="fas fa-pen text-xs"></i>
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setOpenMenuOverflowId(prev => prev === item.id ? null : item.id)}
+                                                            aria-label={`More actions for ${item.name}`}
+                                                            title="More actions"
+                                                            className="w-10 h-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                                                        >
+                                                            <i className="fas fa-ellipsis-vertical text-sm"></i>
+                                                        </button>
+
+                                                        {overflowOpen && (
+                                                            <>
+                                                                <div
+                                                                    className="fixed inset-0 z-10"
+                                                                    onClick={() => setOpenMenuOverflowId(null)}
+                                                                />
+                                                                <div className="absolute right-0 top-11 z-20 w-48 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 text-left">
+                                                                    {canManageMenu && onToggleAvailability && (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={Boolean(togglingMenuMap[`avail_${item.id}`])}
+                                                                            onClick={async () => {
+                                                                                setOpenMenuOverflowId(null);
+                                                                                setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: true }));
+                                                                                try {
+                                                                                    await onToggleAvailability(item.id);
+                                                                                } finally {
+                                                                                    setTogglingMenuMap(prev => ({ ...prev, [`avail_${item.id}`]: false }));
+                                                                                }
+                                                                            }}
+                                                                            className="w-full min-h-[40px] px-3.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                                                        >
+                                                                            <i className={`fas ${isAvailable ? 'fa-ban text-amber-600' : 'fa-check text-emerald-600'} w-4 text-center`}></i>
+                                                                            {isAvailable ? 'Mark Unavailable' : 'Mark Available'}
+                                                                        </button>
+                                                                    )}
+                                                                    {canManageMenu && onToggleGuestVisibility && (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={Boolean(togglingMenuMap[`vis_${item.id}`])}
+                                                                            onClick={async () => {
+                                                                                setOpenMenuOverflowId(null);
+                                                                                setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: true }));
+                                                                                try {
+                                                                                    await onToggleGuestVisibility(item.id);
+                                                                                } finally {
+                                                                                    setTogglingMenuMap(prev => ({ ...prev, [`vis_${item.id}`]: false }));
+                                                                                }
+                                                                            }}
+                                                                            className="w-full min-h-[40px] px-3.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                                                        >
+                                                                            <i className={`fas ${item.visible_to_guest ? 'fa-eye-slash' : 'fa-eye'} text-blue-700 dark:text-blue-400 w-4 text-center`}></i>
+                                                                            {item.visible_to_guest ? 'Hide from Guests' : 'Show to Guests'}
+                                                                        </button>
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setOpenMenuOverflowId(null);
+                                                                            openQRGenerator('ITEM', item.id);
+                                                                        }}
+                                                                        className="w-full min-h-[40px] px-3.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                                                    >
+                                                                        <i className="fas fa-qrcode text-slate-500 w-4 text-center"></i>
+                                                                        Item QR Code
+                                                                    </button>
+                                                                    {canManageMenu && onCreateMenuItem && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setOpenMenuOverflowId(null);
+                                                                                openDuplicateMenuItem(item);
+                                                                            }}
+                                                                            className="w-full min-h-[40px] px-3.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                                                        >
+                                                                            <i className="fas fa-copy text-slate-500 w-4 text-center"></i>
+                                                                            Duplicate
+                                                                        </button>
+                                                                    )}
+                                                                    {canManageMenu && onDeleteMenuItem && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setOpenMenuOverflowId(null);
+                                                                                setMenuItemToDelete(item);
+                                                                            }}
+                                                                            className="w-full min-h-[40px] px-3.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 border-t border-slate-100 dark:border-slate-800 mt-1 pt-1 cursor-pointer"
+                                                                        >
+                                                                            <i className="fas fa-trash-can w-4 text-center"></i>
+                                                                            Delete
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </>
+                        ) : (
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                        {categories.length} menu {categories.length === 1 ? 'category' : 'categories'}
+                                    </p>
+                                    {canManageMenu && onSaveCategory && (
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsCategoryModalOpen(true)}
+                                                className="min-h-[40px] px-4 rounded-full bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                                            >
+                                                <i className="fas fa-plus text-xs"></i>
+                                                Categories
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="space-y-2.5">
+                                    {[...categories].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)).map((cat) => {
+                                        const itemCount = menu.filter(m => m.categoryId === cat.id).length;
+                                        return (
+                                            <div
+                                                key={cat.id}
+                                                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm px-4 py-3 flex items-center gap-3.5"
+                                            >
+                                                <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+                                                    <i className={`fas ${cat.icon || 'fa-utensils'} text-sm`}></i>
+                                                </div>
+                                                <div className="flex-1 min-w-0">
+                                                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{cat.name}</p>
+                                                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                                                        {itemCount} {itemCount === 1 ? 'item' : 'items'} · Order #{cat.sortOrder ?? 0}
+                                                    </p>
+                                                </div>
+                                                {canManageMenu && onSaveCategory && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setIsCategoryModalOpen(true)}
+                                                        className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-400 cursor-pointer whitespace-nowrap"
+                                                    >
+                                                        Manage
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -3707,8 +3962,17 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 onUpgradeToPro={() => mockMode.onSwitchTier('pro')}
                             />
                         )}
+                        <SalesReportsPanel
+                            orders={orders}
+                            restaurantName={organizationProfile?.name || RESTAURANT_NAME}
+                            onExportCsv={() => {
+                                if (mockMode && !mockMode.entitlements.allowDataExport) return;
+                                exportTenantRecordsCsv(mockMode?.tenantName || organizationProfile?.name || RESTAURANT_NAME, menu, orders);
+                            }}
+                            onOpenSubTab={(tab) => setActiveSalesSubTab(tab)}
+                        />
                         {/* Elegant Performance & Ledger Tab Toggle Rail */}
-                        <div className="flex bg-slate-100 dark:bg-slate-900 border border-slate-205 dark:border-slate-800 p-1.5 rounded-[2rem] w-full shrink-0 flex-wrap gap-1">
+                        <div className="flex bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm p-1.5 rounded-2xl w-full shrink-0 overflow-x-auto no-scrollbar gap-1">
                             {[
                                 { id: 'P_L', label: 'Financial Matrix', icon: 'fa-chart-pie' },
                                 { id: 'ORDER_VOLUME', label: 'Order Volume & Peak Hours', icon: 'fa-chart-column' },

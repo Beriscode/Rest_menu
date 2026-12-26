@@ -82,6 +82,7 @@ interface MockTenantContextValue {
   createMockTable: (table: Omit<Table, 'id'>) => { ok: boolean; error?: string };
   updateMockTable: (table: Table) => boolean;
   deleteMockTable: (id: string) => boolean;
+  updateMockOrder: (orderId: string, patch: Partial<Order>) => boolean;
   addMockAuditLog: (action: string, targetType: string, targetId: string, notes?: string) => void;
   askMockAi: (question: string) => void;
   clearAiOutputs: () => void;
@@ -552,6 +553,19 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [addMockAuditLog, tenantState.tables]
   );
 
+  const updateMockOrder = useCallback((orderId: string, patch: Partial<Order>): boolean => {
+    let found = false;
+    setTenantState((prev) => ({
+      ...prev,
+      orders: prev.orders.map((order) => {
+        if (order.id !== orderId) return order;
+        found = true;
+        return { ...order, ...patch, updatedAt: Date.now() };
+      }),
+    }));
+    return found;
+  }, []);
+
   const aiSummary = useMemo(() => {
     if (!isMockModeActive || !entitlements.allowAiAnalytics) return null;
     return generateMockAiSummary(
@@ -632,6 +646,7 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     createMockTable,
     updateMockTable,
     deleteMockTable,
+    updateMockOrder,
     addMockAuditLog,
     askMockAi,
     clearAiOutputs,

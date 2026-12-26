@@ -307,7 +307,8 @@ export class InventoryPostingEngine {
         const resolvedCurrency = paymentDetails?.currency || order.currency || (resolvedMethod === 'CHAPA' ? 'ETB' : 'USD');
         const resolvedGateway = paymentDetails?.gateway || (resolvedMethod === 'CHAPA' ? 'SANDBOX_SIMULATOR' : 'MANUAL');
 
-        const paymentId = resolvedTxRef || `pay_${orderId}`;
+        const rawPaymentId = String(resolvedTxRef || `pay_${orderId}`).trim();
+        const paymentId = rawPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || `pay_${orderId}`;
         const paymentRef = doc(db as import('firebase/firestore').Firestore, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PAYMENTS}`, paymentId);
         const paymentDoc: Partial<PaymentDoc> = {
           organizationId,

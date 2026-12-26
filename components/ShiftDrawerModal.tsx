@@ -41,6 +41,18 @@ export const computeNetAdjustments = (adjustments: ShiftRecord['adjustments'] = 
   }, 0);
 };
 
+export const computeExpectedCash = (
+  openingFloat: number,
+  cashSalesTotal: number,
+  adjustments: ShiftRecord['adjustments'] = []
+): number => {
+  const raw =
+    Number(openingFloat || 0) +
+    Number(cashSalesTotal || 0) +
+    computeNetAdjustments(adjustments);
+  return Math.max(0, Math.round(raw * 100) / 100);
+};
+
 export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
   isOpen,
   onClose,
@@ -70,6 +82,7 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
 
   // Check-out form states
   const [closingCashInput, setClosingCashInput] = useState('');
+  const [closingCashDirty, setClosingCashDirty] = useState(false);
   const [checkOutNotes, setCheckOutNotes] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,18 +109,44 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
     setAdjAmountInput('');
     setAdjReason('');
     setCheckOutNotes('');
+    setClosingCashDirty(false);
     if (!activeShift) {
       setStationName(stationPresets[0] || 'Main Terminal');
       const enableByDefault = defaultDrawerRoles.includes(String(user.role));
       setDrawerEnabled(enableByDefault);
       setOpeningFloatInput(enableByDefault ? '2000' : '0');
       setCheckInNotes('');
+      setClosingCashInput('');
     } else {
-      const netAdj = computeNetAdjustments(activeShift.adjustments);
-      const expected = Number(activeShift.openingFloat || 0) + Number(activeShift.cashSalesTotal || 0) + netAdj;
+      const expected = computeExpectedCash(
+        activeShift.openingFloat,
+        activeShift.cashSalesTotal,
+        activeShift.adjustments
+      );
       setClosingCashInput(activeShift.drawerEnabled ? expected.toFixed(2) : '');
     }
   }, [isOpen, activeShift?.id, user.role]);
+
+  useEffect(() => {
+    if (!isOpen || !activeShift?.drawerEnabled || closingCashDirty) return;
+    const expected = computeExpectedCash(
+      activeShift.openingFloat,
+      activeShift.cashSalesTotal,
+      activeShift.adjustments
+    );
+    setClosingCashInput(expected.toFixed(2));
+  }, [isOpen, closingCashDirty, activeShift?.drawerEnabled, activeShift?.openingFloat, activeShift?.cashSalesTotal, activeShift?.adjustments]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
 
   useEffect(() => {
     if (!isOpen || !activeShift) return;
@@ -119,7 +158,11 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
 
   const netAdjustments = activeShift ? computeNetAdjustments(activeShift.adjustments) : 0;
   const expectedCash = activeShift
-    ? Number(activeShift.openingFloat || 0) + Number(activeShift.cashSalesTotal || 0) + netAdjustments
+    ? computeExpectedCash(
+        activeShift.openingFloat,
+        activeShift.cashSalesTotal,
+        activeShift.adjustments
+      )
     : 0;
 
   const currentBreakMs = activeShift
@@ -132,8 +175,12 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
     ? Math.max(0, now - activeShift.checkInAt - currentBreakMs)
     : 0;
 
-  const parsedClosingCash = closingCashInput.trim() === '' ? expectedCash : Number(closingCashInput);
-  const closingVariance = Number.isFinite(parsedClosingCash) ? parsedClosingCash - expectedCash : 0;
+  const isClosingCashBlank = closingCashInput.trim() === '';
+  const parsedClosingCash = isClosingCashBlank ? NaN : Number(closingCashInput);
+  const isClosingCashValid = !isClosingCashBlank && Number.isFinite(parsedClosingCash) && parsedClosingCash >= 0;
+  const closingVariance = isClosingCashValid
+    ? Math.round((parsedClosingCash - expectedCash) * 100) / 100
+    : 0;
 
   const handleCheckInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,11 +225,42 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
         amount,
         reason: adjReason.trim(),
       });
+      if (activeShift.drawerEnabled && !closingCashDirty) {
+        const nextExpected = computeExpectedCash(
+          activeShift.openingFloat,
+          activeShift.cashSalesTotal,
+          [
+            {
+              id: 'pending',
+              type: adjType,
+              amount,
+              reason: adjReason.trim(),
+              timestamp: Date.now(),
+              recordedBy: user.name || user.uid || 'Staff',
+            },
+            ...(activeShift.adjustments || []),
+          ]
+        );
+        setClosingCashInput(nextExpected.toFixed(2));
+      }
       setAdjAmountInput('');
       setAdjReason('');
       setShowAdjForm(false);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to record drawer adjustment.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleBreakClick = async () => {
+    if (!activeShift || isSubmitting) return;
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    try {
+      await onToggleBreak(activeShift);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update break status.');
     } finally {
       setIsSubmitting(false);
     }
@@ -195,12 +273,16 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
 
     let closingCash: number | undefined;
     if (activeShift.drawerEnabled) {
+      if (closingCashInput.trim() === '') {
+        setErrorMsg('Enter counted closing cash before checking out.');
+        return;
+      }
       const val = Number(closingCashInput);
       if (!Number.isFinite(val) || val < 0) {
         setErrorMsg('Enter a valid non-negative counted cash amount.');
         return;
       }
-      closingCash = val;
+      closingCash = Math.round(val * 100) / 100;
     }
 
     setIsSubmitting(true);
@@ -222,7 +304,12 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[1020] flex items-center justify-center p-4 sm:p-6">
-      <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md" onClick={onClose}></div>
+      <div
+        className="absolute inset-0 bg-slate-950/90 backdrop-blur-md"
+        onClick={() => {
+          if (!isSubmitting) onClose();
+        }}
+      ></div>
       <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] w-full max-w-2xl relative z-[1030] shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden animate-in zoom-in-95 flex flex-col max-h-[90vh]">
         <header className="px-7 py-6 bg-slate-950 text-white flex justify-between items-center shrink-0">
           <div>
@@ -249,8 +336,11 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
             </h3>
           </div>
           <button
-            onClick={onClose}
-            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all"
+            onClick={() => {
+              if (!isSubmitting) onClose();
+            }}
+            disabled={isSubmitting}
+            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 flex items-center justify-center text-white transition-all"
             aria-label="Close shift modal"
           >
             <i className="fas fa-times"></i>
@@ -486,7 +576,7 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
                   type="button"
                   variant={activeShift.status === ShiftStatus.ON_BREAK ? 'primary' : 'secondary'}
                   disabled={isSubmitting}
-                  onClick={() => void onToggleBreak(activeShift)}
+                  onClick={() => void handleToggleBreakClick()}
                   className="h-11 px-5 rounded-xl font-black uppercase text-[10px] tracking-widest shrink-0"
                 >
                   <i
@@ -633,8 +723,12 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
                         min="0"
                         step="0.01"
                         required
+                        placeholder="0.00"
                         value={closingCashInput}
-                        onChange={e => setClosingCashInput(e.target.value)}
+                        onChange={e => {
+                          setClosingCashDirty(true);
+                          setClosingCashInput(e.target.value);
+                        }}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-base font-mono font-black text-slate-900 dark:text-white outline-none focus:border-rose-500"
                       />
                     </div>
@@ -642,21 +736,27 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
                       <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block">
                         Closing Variance vs Expected ({expectedCash.toFixed(2)})
                       </span>
-                      <span
-                        className={`text-sm font-mono font-black ${
-                          Math.abs(closingVariance) < 0.01
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : closingVariance > 0
-                            ? 'text-indigo-600 dark:text-indigo-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {Math.abs(closingVariance) < 0.01
-                          ? 'ETB 0.00 (Balanced)'
-                          : `${closingVariance > 0 ? '+' : ''}ETB ${closingVariance.toFixed(2)} (${
-                              closingVariance > 0 ? 'Over' : 'Short'
-                            })`}
-                      </span>
+                      {!isClosingCashValid ? (
+                        <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
+                          {isClosingCashBlank ? 'Enter counted cash' : 'Invalid amount'}
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-sm font-mono font-black ${
+                            Math.abs(closingVariance) < 0.01
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : closingVariance > 0
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {Math.abs(closingVariance) < 0.01
+                            ? 'ETB 0.00 (Balanced)'
+                            : `${closingVariance > 0 ? '+' : ''}ETB ${closingVariance.toFixed(2)} (${
+                                closingVariance > 0 ? 'Over' : 'Short'
+                              })`}
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}

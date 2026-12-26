@@ -6,7 +6,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#0f6a2e">
+    <meta name="theme-color" content="#1d4ed8">
     <link rel="manifest" href="./manifest.json">
     <link rel="icon" type="image/svg+xml" href="./rest-menu-logo.svg">
     <link rel="apple-touch-icon" href="./rest-menu-logo.svg">
@@ -104,42 +104,42 @@
         background: transparent;
       }
       ::-webkit-scrollbar-thumb {
-        background: rgba(15, 106, 46, 0.28);
+        background: rgba(29, 78, 216, 0.24);
         border-radius: 20px;
       }
       .dark ::-webkit-scrollbar-thumb {
-        background: rgba(132, 204, 22, 0.32);
+        background: rgba(96, 165, 250, 0.3);
       }
       body {
         overscroll-behavior-y: none;
         -webkit-font-smoothing: antialiased;
-        background-color: #f4f7f4;
+        background-color: #f4f6f9;
         overflow: hidden;
         height: 100vh;
         height: -webkit-fill-available;
       }
       .dark body {
-        background-color: #0a120e;
+        background-color: #0b1120;
       }
       .glass {
-        background: rgba(255, 255, 255, 0.92);
+        background: rgba(255, 255, 255, 0.94);
         backdrop-filter: blur(20px);
         -webkit-backdrop-filter: blur(20px);
-        border: 1px solid rgba(15, 23, 42, 0.12);
+        border: 1px solid rgba(15, 23, 42, 0.08);
       }
       .dark .glass {
-        background: rgba(16, 28, 22, 0.92);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.08);
       }
       .glass-dark {
-        background: #0b1611;
-        border-right: 1px solid rgba(255, 255, 255, 0.1);
+        background: #0f172a;
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
       }
       .mesh-bg {
-        background: #f4f7f4;
+        background: #f4f6f9;
       }
       .dark .mesh-bg {
-        background: #0a120e;
+        background: #0b1120;
       }
       .stagger-in > * {
         animation: fadeInSlide 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -153,13 +153,13 @@
       .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 
       .premium-text-gradient {
-        background: linear-gradient(135deg, #0f6a2e, #65a30d);
+        background: linear-gradient(135deg, #1d4ed8, #2563eb);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
       }
     </style>
   </head>
-  <body class="mesh-bg text-[#0e1a13] dark:text-[#f0f5f1] font-sans selection:bg-brand-600/20 selection:text-brand-900 dark:selection:text-brand-100">
+  <body class="mesh-bg text-slate-900 dark:text-slate-100 font-sans selection:bg-blue-600/20 selection:text-blue-900 dark:selection:text-blue-100">
     <div id="root">
       <div style="min-height:100vh;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a120e;color:#ffffff;font-family:'Plus Jakarta Sans',system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box;">
         <img src="./rest-menu-logo.svg" alt="Rest_Menu logo" width="84" height="84" style="border-radius:22px;margin-bottom:20px;box-shadow:0 20px 50px rgba(0,0,0,0.45);" />

@@ -22,15 +22,15 @@ export const AppFooter: React.FC<AppFooterProps> = ({
 
   const surfaceClasses =
     variant === 'dark'
-      ? 'border-white/10 bg-[#0a120e] text-slate-400'
-      : 'border-border bg-white/80 dark:bg-[#0f1b15]/90 text-slate-500 dark:text-slate-400';
+      ? 'border-slate-800 bg-slate-950 text-slate-400'
+      : 'border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-slate-500 dark:text-slate-400';
 
   const linkClasses =
     variant === 'dark'
-      ? 'hover:text-[#bef264] focus-visible:ring-[#84cc16]'
-      : 'hover:text-brand-700 dark:hover:text-[#bef264] focus-visible:ring-brand-600 dark:focus-visible:ring-[#84cc16]';
+      ? 'hover:text-blue-400 focus-visible:ring-blue-500'
+      : 'hover:text-blue-700 dark:hover:text-blue-400 focus-visible:ring-blue-700 dark:focus-visible:ring-blue-400';
 
-  const dividerClasses = variant === 'dark' ? 'text-white/20' : 'text-slate-300 dark:text-slate-700';
+  const dividerClasses = variant === 'dark' ? 'text-slate-700' : 'text-slate-300 dark:text-slate-700';
 
   return (
     <footer
