@@ -362,6 +362,7 @@ const App = () => {
   const [orgProfile, setOrgProfile] = useState<OrganizationProfile | null>(null);
   const [subscriptionRecords, setSubscriptionRecords] = useState<SubscriptionRecord[]>([]);
   const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
+  const [isBannerMinimized, setIsBannerMinimized] = useState(false);
   const [networkLatency, setNetworkLatency] = useState(24);
   const [bootstrapOrgName, setBootstrapOrgName] = useState('Rest_Menu Main Branch');
   const [isBootstrappingAdmin, setIsBootstrappingAdmin] = useState(false);
@@ -373,6 +374,12 @@ const App = () => {
     auditWriteBlockedRef.current = false;
     shiftWriteBlockedRef.current = false;
   }, [user?.uid, user?.organizationId]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) {
+      setIsBannerMinimized(false);
+    }
+  }, [mock.isMockModeActive]);
 
   const activeUserShift = useMemo(() => {
     if (!user?.uid || !canUseShiftControls(user.role)) return null;
@@ -4601,35 +4608,73 @@ const App = () => {
   return (
     <div className={`h-[100dvh] w-full flex flex-col overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
       {mock.isMockModeActive && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="shrink-0 bg-amber-400 text-slate-950 border-b border-amber-500/70 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 z-[150] text-xs"
-        >
-          <div className="flex items-center gap-2 min-w-0 font-bold">
-            <i className="fas fa-flask text-[11px] shrink-0" aria-hidden="true"></i>
-            <span className="truncate">
-              SIMULATOR MODE — Practice data only. Nothing is saved to a real business.
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+        isBannerMinimized ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 bg-amber-400 text-slate-950 border-b border-amber-500/70 px-3 sm:px-5 py-1 flex items-center justify-between gap-2 z-[150] text-[11px]"
+          >
             <button
               type="button"
-              onClick={() => mock.resetActiveTenantSeed()}
-              className="h-7 px-2.5 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              onClick={() => setIsBannerMinimized(false)}
+              className="inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-slate-950/10 hover:bg-slate-950/20 font-bold tracking-wide whitespace-nowrap cursor-pointer transition-colors"
+              aria-label="Expand simulator banner"
+              aria-expanded={false}
             >
-              <i className="fas fa-rotate-left mr-1 text-[10px]"></i>
-              Reset Demo
+              <i className="fas fa-flask text-[10px]" aria-hidden="true"></i>
+              <span>SIMULATOR • Expand</span>
+              <i className="fas fa-chevron-down text-[9px]" aria-hidden="true"></i>
             </button>
             <button
               type="button"
               onClick={() => mock.exitMockMode()}
-              className="h-7 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              className="h-6 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
             >
               Exit Simulator
             </button>
           </div>
-        </div>
+        ) : (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 bg-amber-400 text-slate-950 border-b border-amber-500/70 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 z-[150] text-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0 font-bold flex-1">
+              <i className="fas fa-flask text-[11px] shrink-0" aria-hidden="true"></i>
+              <span className="truncate">
+                SIMULATOR MODE — Practice data only
+                <span className="hidden sm:inline">. Nothing is saved to a real business.</span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => mock.resetActiveTenantSeed()}
+                className="h-7 px-2.5 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <i className="fas fa-rotate-left mr-1 text-[10px]" aria-hidden="true"></i>
+                Reset Demo
+              </button>
+              <button
+                type="button"
+                onClick={() => mock.exitMockMode()}
+                className="h-7 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                Exit Simulator
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsBannerMinimized(true)}
+                className="w-7 h-7 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 flex items-center justify-center text-slate-950 cursor-pointer transition-colors"
+                aria-label="Minimize simulator banner"
+                aria-expanded={true}
+                title="Minimize banner"
+              >
+                <i className="fas fa-chevron-up text-[10px]" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+        )
       )}
       <div className="flex-1 min-h-0 w-full flex overflow-hidden">
       {user && (

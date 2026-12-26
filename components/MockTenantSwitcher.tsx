@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ENABLE_MOCK_TENANT_SWITCHER } from '../lib/mockTenantConfig';
 import { useMockTenant } from '../contexts/MockTenantContext';
 
@@ -32,6 +32,15 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
     dismissSwitchNotice,
   } = useMockTenant();
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
   if (!ENABLE_MOCK_TENANT_SWITCHER || !enabled) return null;
   if (!isMockModeActive && !canShowEntry) return null;
 
@@ -40,53 +49,35 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
   const maxUserLabel = Number.isFinite(entitlements.maxUsers) ? entitlements.maxUsers : '∞';
 
   return (
-    <div className="fixed bottom-20 right-4 z-40 flex flex-col items-end gap-2 font-sans">
+    <>
       {isOpen && (
-        <div className="w-[310px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl bg-slate-900 text-white border border-slate-700 shadow-2xl overflow-hidden">
-          <header className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
-                Demo Simulator
-              </p>
-              <p className="text-xs text-slate-300 truncate">
-                {isMockModeActive
-                  ? `${activeTenant.name} · ${activeTier.toUpperCase()}`
-                  : 'Practice risk-free with sample data'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer"
-              aria-label="Close Demo Simulator"
-            >
-              <i className="fas fa-times text-xs"></i>
-            </button>
-          </header>
-
-          <div className="p-4 space-y-3.5 max-h-[70vh] overflow-y-auto text-xs">
-            {lastSwitchNotice && (
-              <div className="px-2.5 py-2 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 flex items-start justify-between gap-2 text-[11px]">
-                <span>{lastSwitchNotice}</span>
-                <button
-                  type="button"
-                  onClick={dismissSwitchNotice}
-                  className="text-amber-200 hover:text-white cursor-pointer"
-                  aria-label="Dismiss notice"
-                >
-                  <i className="fas fa-times"></i>
-                </button>
+        <div
+          aria-hidden="true"
+          onClick={() => setIsOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-950/25 sm:bg-transparent"
+        />
+      )}
+      <div className="fixed bottom-20 right-4 z-40 flex flex-col items-end gap-2 font-sans">
+        {isOpen && (
+          <div
+            role="dialog"
+            aria-label="Demo Simulator controls"
+            className="w-[310px] sm:w-[340px] max-w-[calc(100vw-24px)] max-h-[70vh] flex flex-col rounded-2xl bg-slate-900 text-white border border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <header className="shrink-0 px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300 truncate">
+                  {isMockModeActive ? 'Simulator Active' : 'Demo Simulator'}
+                </p>
+                <p className="text-xs text-slate-300 truncate">
+                  {isMockModeActive
+                    ? `${activeTenant.name} · ${activeTier.toUpperCase()}`
+                    : 'Practice risk-free with sample data'}
+                </p>
               </div>
-            )}
-
-            {/* Mode Toggle */}
-            <div className="flex flex-col gap-2 pb-2.5 border-b border-white/10">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-200">
-                  {isMockModeActive ? 'Simulator Active' : 'Simulator Mode'}
-                </span>
+              <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                  className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded whitespace-nowrap ${
                     isMockModeActive
                       ? 'bg-amber-400/20 text-amber-300'
                       : 'bg-white/10 text-slate-300'
@@ -94,10 +85,38 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
                 >
                   {isMockModeActive ? 'Practice Data' : 'Live'}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-100 cursor-pointer transition-colors shrink-0"
+                  aria-label="Close simulator panel"
+                  title="Close panel"
+                >
+                  <i className="fas fa-times text-xs" aria-hidden="true"></i>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
+            </header>
+
+            <div className="p-4 space-y-3.5 flex-1 min-h-0 overflow-y-auto overscroll-contain text-xs">
+              {lastSwitchNotice && (
+                <div className="px-2.5 py-2 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 flex items-start justify-between gap-2 text-[11px]">
+                  <span>{lastSwitchNotice}</span>
+                  <button
+                    type="button"
+                    onClick={dismissSwitchNotice}
+                    className="text-amber-200 hover:text-white cursor-pointer"
+                    aria-label="Dismiss notice"
+                  >
+                    <i className="fas fa-times" aria-hidden="true"></i>
+                  </button>
+                </div>
+              )}
+
+              {/* Mode Toggle */}
+              <div className="flex flex-col gap-2 pb-2.5 border-b border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
                   if (isMockModeActive) {
                     exitMockMode();
                   } else {
@@ -259,23 +278,25 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
         </div>
       )}
 
-      {/* Compact Floating Badge Trigger */}
-      <button
-        type="button"
-        onClick={() => setIsOpen((v) => !v)}
-        className={`h-9 px-3 rounded-xl border shadow-lg flex items-center gap-2 text-xs font-bold cursor-pointer transition-colors ${
-          isMockModeActive
-            ? 'bg-slate-900 text-amber-300 border-amber-400 hover:bg-slate-800'
-            : 'bg-slate-900 text-slate-100 border-slate-700 hover:border-amber-400'
-        }`}
-      >
-        <i className={`fas ${isMockModeActive ? 'fa-flask' : 'fa-play-circle'} text-[11px]`}></i>
-        <span className="whitespace-nowrap">
-          {isMockModeActive
-            ? `Simulator: ${activeTenant.name} (${String(activeRole)})`
-            : 'Try Demo Simulator'}
-        </span>
-      </button>
-    </div>
+        {/* Compact Floating Badge Trigger */}
+        <button
+          type="button"
+          onClick={() => setIsOpen((v) => !v)}
+          aria-expanded={isOpen}
+          className={`h-9 px-3 rounded-xl border shadow-lg flex items-center gap-2 text-xs font-bold cursor-pointer transition-colors max-w-[calc(100vw-32px)] ${
+            isMockModeActive
+              ? 'bg-slate-900 text-amber-300 border-amber-400 hover:bg-slate-800'
+              : 'bg-slate-900 text-slate-100 border-slate-700 hover:border-amber-400'
+          }`}
+        >
+          <i className={`fas ${isMockModeActive ? 'fa-flask' : 'fa-play-circle'} text-[11px] shrink-0`} aria-hidden="true"></i>
+          <span className="truncate whitespace-nowrap">
+            {isMockModeActive
+              ? `Simulator: ${activeTenant.name} (${String(activeRole)})`
+              : 'Try Demo Simulator'}
+          </span>
+        </button>
+      </div>
+    </>
   );
 };
