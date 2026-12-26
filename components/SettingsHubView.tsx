@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { MenuItem, Order, OrganizationProfile, Permission, Role, RoleDefinition, UserProfile } from '../types';
 import { exportTenantRecordsCsv } from './SubscriptionGateViews';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useLanguage } from '../contexts/LanguageContext';
+import { SupportedLanguage, TRANSLATIONS } from '../src/locales';
 
 interface SettingsHubViewProps {
   user: UserProfile;
@@ -24,7 +26,6 @@ interface SettingsHubViewProps {
 type LocalModal = 'COMPANY' | 'PRINTER' | 'LANGUAGE' | 'PAYMENTS' | null;
 
 const RECEIPT_PREFS_KEY = 'irsw_receipt_prefs';
-const LANGUAGE_PREF_KEY = 'irsw_app_language';
 
 function loadReceiptPrefs(): { paperWidth: '58mm' | '80mm'; showLogo: boolean; footerNote: string } {
   try {
@@ -53,16 +54,11 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   onNotify,
   demoSimulator,
 }) => {
+  const { language, setLanguage, languages, t } = useLanguage();
   const [activeModal, setActiveModal] = useState<LocalModal>(null);
   const [receiptPrefs, setReceiptPrefs] = useState(loadReceiptPrefs);
-  const [appLanguage, setAppLanguage] = useState<string>(() => {
-    try {
-      return localStorage.getItem(LANGUAGE_PREF_KEY) || 'en';
-    } catch {
-      return 'en';
-    }
-  });
 
+  const activeLangMeta = languages.find((l) => l.code === language) || languages[0];
   const userRoleDef = roleDefinitions.find((r) => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
   const isManager = ['owner', 'manager', 'system_admin'].includes(user.role as Role);
@@ -72,29 +68,27 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
     e.preventDefault();
     try {
       localStorage.setItem(RECEIPT_PREFS_KEY, JSON.stringify(receiptPrefs));
-      onNotify('Receipt preferences saved.', 'success');
+      onNotify(t('settings.receiptPrefsSaved'), 'success');
       setActiveModal(null);
     } catch {
-      onNotify('Unable to save receipt preferences on this device.', 'error');
+      onNotify(t('settings.receiptPrefsError'), 'error');
     }
   };
 
-  const handleSaveLanguage = (lang: string) => {
-    setAppLanguage(lang);
-    try {
-      localStorage.setItem(LANGUAGE_PREF_KEY, lang);
-    } catch {}
-    onNotify(lang === 'am' ? 'Language preference set to Amharic (display labels updating gradually).' : 'Language preference set to English.', 'success');
+  const handleSaveLanguage = (lang: SupportedLanguage) => {
+    setLanguage(lang);
+    const nextToast = TRANSLATIONS[lang]?.settings.languageUpdatedToast || t('settings.languageUpdatedToast');
+    onNotify(nextToast, 'success');
     setActiveModal(null);
   };
 
   const handleExportBackup = () => {
     if (!isManager) {
-      onNotify('Only managers or owners can export workspace data.', 'error');
+      onNotify(t('settings.backupManagerOnly'), 'error');
       return;
     }
     exportTenantRecordsCsv(organizationProfile?.name || 'RestMenu', menu, orders);
-    onNotify('CSV backup downloaded.', 'success');
+    onNotify(t('settings.backupDownloaded'), 'success');
   };
 
   const rows: Array<{
@@ -107,92 +101,90 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   }> = [
     {
       id: 'company',
-      title: 'Company Settings',
-      subtitle: `${organizationProfile?.name || 'Restaurant Workspace'} · ${(organizationProfile?.plan || 'BASIC').toUpperCase()} Plan`,
+      title: t('settings.company'),
+      subtitle: `${organizationProfile?.name || 'Restaurant Workspace'} · ${(organizationProfile?.plan || 'BASIC').toUpperCase()} ${t('settings.plan')}`,
       icon: 'fa-building',
       onClick: () => setActiveModal('COMPANY'),
     },
     {
       id: 'printer',
-      title: 'Printer & Receipt',
-      subtitle: `${receiptPrefs.paperWidth} thermal receipt · ${receiptPrefs.showLogo ? 'Logo on' : 'Logo off'}`,
+      title: t('settings.printer'),
+      subtitle: `${receiptPrefs.paperWidth} ${t('settings.thermalSuffix')} · ${receiptPrefs.showLogo ? t('settings.logoOn') : t('settings.logoOff')}`,
       icon: 'fa-print',
       onClick: () => setActiveModal('PRINTER'),
     },
     {
       id: 'language',
-      title: 'App Language',
-      subtitle: appLanguage === 'am' ? 'Amharic (አማርኛ)' : 'English',
+      title: t('settings.language'),
+      subtitle: `${activeLangMeta.name} (${activeLangMeta.nativeName})${activeLangMeta.dir === 'rtl' ? ' · RTL' : ''}`,
       icon: 'fa-language',
       onClick: () => setActiveModal('LANGUAGE'),
     },
     {
       id: 'payments',
-      title: 'Payment Methods',
-      subtitle: 'Chapa · Cash · Telebirr · Card',
+      title: t('settings.payments'),
+      subtitle: t('settings.paymentsSubtitle'),
       icon: 'fa-wallet',
       onClick: () => setActiveModal('PAYMENTS'),
     },
     {
       id: 'tables',
-      title: 'Table Management',
-      subtitle: 'Add, edit, and assign dining stations & QR codes',
+      title: t('settings.tables'),
+      subtitle: t('settings.tablesSubtitle'),
       icon: 'fa-chair',
       onClick: () => onNavigate('ADMIN_FLOOR'),
       visible: hasPerm(Permission.VIEW_FLOOR_PLAN),
     },
     {
       id: 'location',
-      title: 'Location & Map ("Find Us")',
-      subtitle: 'Branch coordinates, address & Google Maps link',
+      title: t('settings.location'),
+      subtitle: t('settings.locationSubtitle'),
       icon: 'fa-location-dot',
       onClick: onOpenLocation,
     },
     {
       id: 'roles',
-      title: 'Administration / Roles',
-      subtitle: 'Staff accounts, approvals, and access permissions',
+      title: t('settings.roles'),
+      subtitle: t('settings.rolesSubtitle'),
       icon: 'fa-user-shield',
       onClick: () => onNavigate(hasPerm(Permission.MANAGE_ROLES) ? 'ADMIN_ROLES' : 'ADMIN_STAFF'),
       visible: hasPerm(Permission.MANAGE_PERSONNEL) || hasPerm(Permission.MANAGE_ROLES),
     },
     {
       id: 'customers',
-      title: 'Customer Database',
-      subtitle: 'Guest reservations, contact details, and booking history',
+      title: t('settings.customers'),
+      subtitle: t('settings.customersSubtitle'),
       icon: 'fa-address-book',
       onClick: () => onNavigate('ADMIN_RESERVATIONS'),
       visible: hasPerm(Permission.VIEW_RESERVATIONS),
     },
     {
       id: 'expenses',
-      title: 'Expense Ledger / AP',
-      subtitle: 'Supplier invoices, 3-way matching, and payables',
+      title: t('settings.expenses'),
+      subtitle: t('settings.expensesSubtitle'),
       icon: 'fa-file-invoice-dollar',
       onClick: () => onNavigate('ADMIN_INVENTORY', { inventorySubTab: 'ACCOUNTS_PAYABLE' }),
       visible: isManager && hasPerm(Permission.VIEW_INVENTORY),
     },
     {
       id: 'backup',
-      title: 'Data Backup / Export',
-      subtitle: 'Download menu catalogue and order records as CSV',
+      title: t('settings.backup'),
+      subtitle: t('settings.backupSubtitle'),
       icon: 'fa-cloud-arrow-down',
       onClick: handleExportBackup,
       visible: isManager,
     },
     {
       id: 'help',
-      title: 'Help & Guide',
-      subtitle: 'Workflow guides and quick shortcuts',
+      title: t('settings.help'),
+      subtitle: t('settings.helpSubtitle'),
       icon: 'fa-circle-question',
       onClick: onOpenHelp,
     },
     {
       id: 'demo-simulator',
-      title: demoSimulator?.isActive ? 'Exit Simulator (Back to Live)' : 'Try Demo Simulator',
-      subtitle: demoSimulator?.isActive
-        ? 'Practice data active — return to your live business session'
-        : 'Test workflows safely with sample restaurant data',
+      title: demoSimulator?.isActive ? t('simulator.exitSimulatorFull') : t('simulator.tryDemoSimulator'),
+      subtitle: demoSimulator?.isActive ? t('settings.demoSubActive') : t('settings.demoSubInactive'),
       icon: demoSimulator?.isActive ? 'fa-right-from-bracket' : 'fa-flask',
       onClick: () => {
         if (!demoSimulator) return;
@@ -211,10 +203,10 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
       <header className="px-1 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Settings
+            {t('settings.title')}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Manage your restaurant workspace, hardware, payments, and team access
+            {t('settings.subtitle')}
           </p>
         </div>
         <PWAInstallButton />
@@ -226,7 +218,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             key={row.id}
             type="button"
             onClick={row.onClick}
-            className="w-full min-h-[64px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/30 dark:hover:bg-slate-800/80 transition-colors flex items-center gap-3.5 text-left cursor-pointer group"
+            className="w-full min-h-[64px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/30 dark:hover:bg-slate-800/80 transition-colors flex items-center gap-3.5 text-start cursor-pointer group"
           >
             <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
               <i className={`fas ${row.icon} text-sm`} aria-hidden="true"></i>
@@ -240,7 +232,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
               </p>
             </div>
             <i
-              className="fas fa-chevron-right text-xs text-slate-400 group-hover:text-blue-700 dark:group-hover:text-blue-400 shrink-0 transition-colors"
+              className="fas fa-chevron-right text-xs text-slate-400 group-hover:text-blue-700 dark:group-hover:text-blue-400 shrink-0 transition-colors rtl:rotate-180"
               aria-hidden="true"
             ></i>
           </button>
@@ -255,12 +247,12 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             <header className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Company Settings</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('settings.company')}</h3>
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
-                aria-label="Close"
+                aria-label={t('common.close')}
               >
                 <i className="fas fa-times text-xs"></i>
               </button>
@@ -268,23 +260,23 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             <div className="p-5 space-y-3 text-sm">
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 space-y-2">
                 <div className="flex justify-between gap-3">
-                  <span className="text-xs text-slate-500">Workspace</span>
+                  <span className="text-xs text-slate-500">{t('settings.workspace')}</span>
                   <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                     {organizationProfile?.name || 'Rest_Menu Branch'}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-xs text-slate-500">Plan</span>
+                  <span className="text-xs text-slate-500">{t('settings.plan')}</span>
                   <span className="text-xs font-semibold text-blue-700 dark:text-blue-300">
                     {(organizationProfile?.plan || 'BASIC').toUpperCase()}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-xs text-slate-500">Currency</span>
+                  <span className="text-xs text-slate-500">{t('common.currency')}</span>
                   <span className="text-xs font-semibold text-slate-900 dark:text-white tabular-nums">ETB</span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-xs text-slate-500">Signed in as</span>
+                  <span className="text-xs text-slate-500">{t('settings.signedInAs')}</span>
                   <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                     {user.name} ({String(user.role).replace(/_/g, ' ')})
                   </span>
@@ -299,7 +291,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                   }}
                   className="flex-1 min-h-[40px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
                 >
-                  Open Profile
+                  {t('settings.openProfile')}
                 </button>
                 {isOwner && (
                   <button
@@ -310,7 +302,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                     }}
                     className="flex-1 min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
                   >
-                    Manage Subscription
+                    {t('settings.manageSubscription')}
                   </button>
                 )}
               </div>
@@ -330,19 +322,19 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden"
           >
             <header className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Printer &amp; Receipt</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('settings.printer')}</h3>
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
-                aria-label="Close"
+                aria-label={t('common.close')}
               >
                 <i className="fas fa-times text-xs"></i>
               </button>
             </header>
             <div className="p-5 space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Paper Width</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">{t('settings.paperWidth')}</label>
                 <div className="grid grid-cols-2 gap-2">
                   {(['58mm', '80mm'] as const).map((size) => (
                     <button
@@ -355,13 +347,13 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                           : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                       }`}
                     >
-                      {size} Thermal
+                      {size} {t('settings.thermalSuffix')}
                     </button>
                   ))}
                 </div>
               </div>
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">Show restaurant logo on receipt</span>
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">{t('settings.showLogoOnReceipt')}</span>
                 <input
                   type="checkbox"
                   checked={receiptPrefs.showLogo}
@@ -370,7 +362,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                 />
               </label>
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Receipt Footer Message</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">{t('settings.receiptFooterMessage')}</label>
                 <input
                   type="text"
                   maxLength={120}
@@ -385,13 +377,13 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                   onClick={() => setActiveModal(null)}
                   className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   className="min-h-[40px] px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
                 >
-                  Save
+                  {t('common.save')}
                 </button>
               </div>
             </div>
@@ -399,46 +391,68 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
         </div>
       )}
 
-      {/* Language Sheet */}
+      {/* Language Sheet (7 Languages + RTL support) */}
       {activeModal === 'LANGUAGE' && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm"
           onClick={(e) => e.target === e.currentTarget && setActiveModal(null)}
         >
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
-            <header className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">App Language</h3>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-sm max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <header className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('settings.language')}</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                  {t('settings.selectLanguageDesc')}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
-                className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
-                aria-label="Close"
+                className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label={t('common.close')}
               >
                 <i className="fas fa-times text-xs"></i>
               </button>
             </header>
-            <div className="p-4 space-y-2">
-              {[
-                { code: 'en', label: 'English', note: 'Default interface language' },
-                { code: 'am', label: 'Amharic (አማርኛ)', note: 'Saved locally on this device' },
-              ].map((lang) => (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => handleSaveLanguage(lang.code)}
-                  className={`w-full min-h-[52px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between cursor-pointer ${
-                    appLanguage === lang.code
-                      ? 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-500/20 dark:border-amber-500/40 dark:text-amber-200'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <div>
-                    <p className="text-sm font-semibold">{lang.label}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{lang.note}</p>
-                  </div>
-                  {appLanguage === lang.code && <i className="fas fa-check text-xs"></i>}
-                </button>
-              ))}
+            <div className="p-4 space-y-2 flex-1 min-h-0 overflow-y-auto">
+              {languages.map((lang) => {
+                const isSelected = language === lang.code;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => handleSaveLanguage(lang.code)}
+                    aria-pressed={isSelected}
+                    className={`w-full min-h-[52px] px-4 py-2.5 rounded-xl border text-start flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-500/20 dark:border-amber-500/40 dark:text-amber-200'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold flex items-center gap-2">
+                        <span>{lang.nativeName}</span>
+                        {lang.nativeName !== lang.name && (
+                          <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                            {lang.name}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {lang.note}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {lang.dir === 'rtl' && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                          RTL
+                        </span>
+                      )}
+                      {isSelected && <i className="fas fa-check text-xs"></i>}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -452,22 +466,22 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
         >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             <header className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Payment Methods</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">{t('settings.payments')}</h3>
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
-                aria-label="Close"
+                aria-label={t('common.close')}
               >
                 <i className="fas fa-times text-xs"></i>
               </button>
             </header>
             <div className="p-5 space-y-2.5">
               {[
-                { name: 'Chapa Online Checkout', desc: 'Telebirr, CBE Birr, cards (ETB)', icon: 'fa-bolt', status: 'Active' },
-                { name: 'Cash Drawer Settlement', desc: 'Tracked per shift check-in / out', icon: 'fa-money-bill-wave', status: 'Active' },
-                { name: 'Card / Terminal', desc: 'In-person POS card settlement', icon: 'fa-credit-card', status: 'Active' },
-                { name: 'Telebirr Direct', desc: 'Reference verified by cashier', icon: 'fa-mobile-screen-button', status: 'Active' },
+                { name: t('settings.chapaTitle'), desc: t('settings.chapaDesc'), icon: 'fa-bolt', status: t('common.active') },
+                { name: t('settings.cashTitle'), desc: t('settings.cashDesc'), icon: 'fa-money-bill-wave', status: t('common.active') },
+                { name: t('settings.cardTitle'), desc: t('settings.cardDesc'), icon: 'fa-credit-card', status: t('common.active') },
+                { name: t('settings.telebirrTitle'), desc: t('settings.telebirrDesc'), icon: 'fa-mobile-screen-button', status: t('common.active') },
               ].map((m) => (
                 <div
                   key={m.name}
@@ -494,7 +508,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                   }}
                   className="w-full min-h-[40px] mt-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
                 >
-                  Open Subscription Billing
+                  {t('settings.openSubscriptionBilling')}
                 </button>
               )}
             </div>

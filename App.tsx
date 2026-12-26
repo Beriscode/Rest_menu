@@ -57,6 +57,7 @@ import { useAuth } from './contexts/AuthContext';
 import { useMockTenant } from './contexts/MockTenantContext';
 import { MockTenantSwitcher } from './components/MockTenantSwitcher';
 import { useRole } from './hooks/useRole';
+import { useTranslation } from './hooks/useTranslation';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -272,6 +273,7 @@ const saveGuestSessionOrders = (uid: string | undefined | null, orders: Order[])
 };
 
 const App = () => {
+  const { t } = useTranslation();
   const mock = useMockTenant();
   const { user: authUser, updateUser: setUser, loading: rawAuthLoading, authError: rawAuthError, guestNotice, clearGuestNotice, retryInit, bootstrapSystemAdmin, logout: authLogout } = useAuth();
   const user = mock.isMockModeActive ? mock.mockUser : authUser;
@@ -4618,11 +4620,11 @@ const App = () => {
               type="button"
               onClick={() => setIsBannerMinimized(false)}
               className="inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-slate-950/10 hover:bg-slate-950/20 font-bold tracking-wide whitespace-nowrap cursor-pointer transition-colors"
-              aria-label="Expand simulator banner"
+              aria-label={t('simulator.expandBanner')}
               aria-expanded={false}
             >
               <i className="fas fa-flask text-[10px]" aria-hidden="true"></i>
-              <span>SIMULATOR • Expand</span>
+              <span>{t('simulator.minimizedExpand')}</span>
               <i className="fas fa-chevron-down text-[9px]" aria-hidden="true"></i>
             </button>
             <button
@@ -4630,7 +4632,7 @@ const App = () => {
               onClick={() => mock.exitMockMode()}
               className="h-6 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
             >
-              Exit Simulator
+              {t('simulator.exitSimulator')}
             </button>
           </div>
         ) : (
@@ -4642,8 +4644,8 @@ const App = () => {
             <div className="flex items-center gap-2 min-w-0 font-bold flex-1">
               <i className="fas fa-flask text-[11px] shrink-0" aria-hidden="true"></i>
               <span className="truncate">
-                SIMULATOR MODE — Practice data only
-                <span className="hidden sm:inline">. Nothing is saved to a real business.</span>
+                {t('simulator.bannerShort')}
+                <span className="hidden sm:inline">{t('simulator.bannerDetail')}</span>
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -4652,23 +4654,23 @@ const App = () => {
                 onClick={() => mock.resetActiveTenantSeed()}
                 className="h-7 px-2.5 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
               >
-                <i className="fas fa-rotate-left mr-1 text-[10px]" aria-hidden="true"></i>
-                Reset Demo
+                <i className="fas fa-rotate-left me-1 text-[10px]" aria-hidden="true"></i>
+                {t('simulator.resetDemo')}
               </button>
               <button
                 type="button"
                 onClick={() => mock.exitMockMode()}
                 className="h-7 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
               >
-                Exit Simulator
+                {t('simulator.exitSimulator')}
               </button>
               <button
                 type="button"
                 onClick={() => setIsBannerMinimized(true)}
                 className="w-7 h-7 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 flex items-center justify-center text-slate-950 cursor-pointer transition-colors"
-                aria-label="Minimize simulator banner"
+                aria-label={t('simulator.minimizeBanner')}
                 aria-expanded={true}
-                title="Minimize banner"
+                title={t('simulator.minimizeBanner')}
               >
                 <i className="fas fa-chevron-up text-[10px]" aria-hidden="true"></i>
               </button>

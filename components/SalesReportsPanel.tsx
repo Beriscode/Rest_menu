@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Order } from '../types';
+import { useTranslation } from '../hooks/useTranslation';
 
 interface SalesReportsPanelProps {
   orders: Order[];
@@ -55,6 +56,7 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
   onExportCsv,
   onOpenSubTab,
 }) => {
+  const { t } = useTranslation();
   const [preset, setPreset] = useState<DateFilterPreset>('LAST_7');
   const [customDate, setCustomDate] = useState<string>(() => toInputDate(new Date()));
   const [weekOffset, setWeekOffset] = useState(0);
@@ -139,11 +141,11 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
 
   const activeRangeLabel = useMemo(() => {
     if (selectedDayKey) return selectedDayKey;
-    if (preset === 'TODAY') return 'Today';
-    if (preset === 'YESTERDAY') return 'Yesterday';
+    if (preset === 'TODAY') return t('common.today');
+    if (preset === 'YESTERDAY') return t('common.yesterday');
     if (preset === 'CUSTOM') return customDate;
-    return 'Last 7 Days';
-  }, [selectedDayKey, preset, customDate]);
+    return t('common.last7Days');
+  }, [selectedDayKey, preset, customDate, t]);
 
   const handleShareText = async (title: string, summary: string) => {
     const payload = `${restaurantName} — ${title} (${activeRangeLabel})\n${summary}`;
@@ -208,9 +210,9 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'TODAY', label: 'Today' },
-              { id: 'YESTERDAY', label: 'Yesterday' },
-              { id: 'LAST_7', label: 'Last 7 Days' },
+              { id: 'TODAY', label: t('common.today') },
+              { id: 'YESTERDAY', label: t('common.yesterday') },
+              { id: 'LAST_7', label: t('common.last7Days') },
             ] as const
           ).map((chip) => {
             const active = !selectedDayKey && preset === chip.id;
@@ -272,7 +274,7 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Weekly Overview</h3>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{t('reports.weeklyOverview')}</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
               {formatShortDate(weekDays[0].date)} - {formatShortDate(weekDays[6].date)}
             </p>
@@ -345,8 +347,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handlePrint}
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Print"
-                aria-label="Print item report"
+                title={t('common.print')}
+                aria-label={t('common.print')}
               >
                 <i className="fas fa-print text-xs"></i>
               </button>
@@ -359,8 +361,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                   )
                 }
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Share"
-                aria-label="Share item report"
+                title={t('common.share')}
+                aria-label={t('common.share')}
               >
                 <i className="fas fa-share-nodes text-xs"></i>
               </button>
@@ -368,8 +370,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handleExportItemCsv}
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Export CSV"
-                aria-label="Download item report CSV"
+                title={t('common.csv')}
+                aria-label={t('common.csv')}
               >
                 <i className="fas fa-download text-xs"></i>
               </button>
@@ -412,8 +414,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handlePrint}
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Print"
-                aria-label="Print bill report"
+                title={t('common.print')}
+                aria-label={t('common.print')}
               >
                 <i className="fas fa-print text-xs"></i>
               </button>
@@ -426,8 +428,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                   )
                 }
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Share"
-                aria-label="Share bill report"
+                title={t('common.share')}
+                aria-label={t('common.share')}
               >
                 <i className="fas fa-share-nodes text-xs"></i>
               </button>
@@ -435,8 +437,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handleExportBillCsv}
                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-700 flex items-center justify-center cursor-pointer"
-                title="Export CSV"
-                aria-label="Download bill report CSV"
+                title={t('common.csv')}
+                aria-label={t('common.csv')}
               >
                 <i className="fas fa-download text-xs"></i>
               </button>
@@ -482,8 +484,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handlePrint}
                 className="w-8 h-8 rounded-full hover:bg-white/15 text-blue-100 hover:text-white flex items-center justify-center cursor-pointer"
-                title="Print"
-                aria-label="Print total collection"
+                title={t('common.print')}
+                aria-label={t('common.print')}
               >
                 <i className="fas fa-print text-xs"></i>
               </button>
@@ -496,8 +498,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                   )
                 }
                 className="w-8 h-8 rounded-full hover:bg-white/15 text-blue-100 hover:text-white flex items-center justify-center cursor-pointer"
-                title="Share"
-                aria-label="Share total collection"
+                title={t('common.share')}
+                aria-label={t('common.share')}
               >
                 <i className="fas fa-share-nodes text-xs"></i>
               </button>
@@ -505,8 +507,8 @@ export const SalesReportsPanel: React.FC<SalesReportsPanelProps> = ({
                 type="button"
                 onClick={handleExportBillCsv}
                 className="w-8 h-8 rounded-full hover:bg-white/15 text-blue-100 hover:text-white flex items-center justify-center cursor-pointer"
-                title="Export CSV"
-                aria-label="Export CSV"
+                title={t('common.csv')}
+                aria-label={t('common.csv')}
               >
                 <i className="fas fa-download text-xs"></i>
               </button>

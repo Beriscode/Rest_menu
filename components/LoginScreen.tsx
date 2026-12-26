@@ -4,6 +4,7 @@ import { RESTAURANT_NAME, APP_SUBTITLE, APP_TAGLINE } from '../constants';
 import { RestMenuLogo } from './RestMenuLogo';
 import { signInWithGoogle, signInWithEmail, resetPassword, signInAsGuest, sanitizeOrganizationId } from '../services/authService';
 import { useAuth } from '../contexts/AuthContext';
+import { useTranslation } from '../hooks/useTranslation';
 
 const GUEST_AVATARS = [
   { icon: 'fa-cat', color: 'bg-indigo-700', name: 'Neko' },
@@ -15,6 +16,7 @@ const GUEST_AVATARS = [
 ];
 
 export const LoginScreen: React.FC = () => {
+  const { t } = useTranslation();
   const { enterFallbackGuest } = useAuth();
   const [authPath, setAuthPath] = useState<'CHOICE' | 'guest' | 'STAFF_AUTH'>('CHOICE');
   const [staffMode, setStaffMode] = useState<'SIGN_IN' | 'PENDING' | 'FORGOT_PASSWORD'>('SIGN_IN');
@@ -49,7 +51,7 @@ export const LoginScreen: React.FC = () => {
       await signInWithEmail(email, password);
       // Auth context will pick up the change
     } catch (err: any) {
-      setError(err.message || 'Authentication failed.');
+      setError(err.message || t('auth.authFailed'));
       setIsLoading(false);
     }
   };
@@ -62,7 +64,7 @@ export const LoginScreen: React.FC = () => {
       await resetPassword(email);
       setResetSentTo(email);
     } catch (err: any) {
-      setError(err.message || 'Failed to send reset link.');
+      setError(err.message || t('auth.resetFailed'));
     } finally {
       setIsLoading(false);
     }
@@ -105,7 +107,7 @@ export const LoginScreen: React.FC = () => {
         );
       }
     } catch (err: any) {
-      setError(err?.message || 'Unable to start guest session. Please try again.');
+      setError(err?.message || t('auth.guestSessionError'));
       setIsLoading(false);
     }
   };
@@ -129,8 +131,8 @@ export const LoginScreen: React.FC = () => {
         {authPath === 'CHOICE' && (
           <div className="space-y-4">
             <div>
-              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">Welcome</h2>
-              <p className="text-sm text-muted-foreground mt-0.5">Choose how you would like to enter.</p>
+              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">{t('auth.welcome')}</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">{t('auth.chooseEntry')}</p>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5">
@@ -143,12 +145,12 @@ export const LoginScreen: React.FC = () => {
                   <div className="w-8 h-8 bg-white/15 dark:bg-[#0a140d]/10 rounded-lg flex items-center justify-center text-white dark:text-[#0a140d] text-sm shrink-0">
                     <i className="fas fa-utensils"></i>
                   </div>
-                  <div className="text-left min-w-0">
-                    <span className="block font-semibold text-sm leading-tight">Dine-In Guest</span>
-                    <span className="block text-emerald-50 dark:text-[#14261b] text-xs leading-tight mt-0.5">Browse menu &amp; place an order</span>
+                  <div className="text-start min-w-0">
+                    <span className="block font-semibold text-sm leading-tight">{t('auth.dineInGuest')}</span>
+                    <span className="block text-emerald-50 dark:text-[#14261b] text-xs leading-tight mt-0.5">{t('auth.dineInGuestDesc')}</span>
                   </div>
                 </div>
-                <i className="fas fa-arrow-right text-xs text-white dark:text-[#0a140d] shrink-0 group-hover:translate-x-0.5 transition-transform"></i>
+                <i className="fas fa-arrow-right rtl:rotate-180 text-xs text-white dark:text-[#0a140d] shrink-0 group-hover:translate-x-0.5 transition-transform"></i>
               </button>
 
               <button
@@ -160,9 +162,9 @@ export const LoginScreen: React.FC = () => {
                   <div className="w-8 h-8 bg-white dark:bg-[#0f1b15] border border-border rounded-lg flex items-center justify-center text-brand-700 dark:text-[#bef264] text-sm shrink-0">
                     <i className="fas fa-id-card-clip"></i>
                   </div>
-                  <div className="text-left min-w-0">
-                    <span className="block font-semibold text-sm leading-tight">Staff Sign In</span>
-                    <span className="block text-xs text-muted-foreground leading-tight mt-0.5">POS, Kitchen &amp; Admin Access</span>
+                  <div className="text-start min-w-0">
+                    <span className="block font-semibold text-sm leading-tight">{t('auth.staffSignIn')}</span>
+                    <span className="block text-xs text-muted-foreground leading-tight mt-0.5">{t('auth.staffSignInDesc')}</span>
                   </div>
                 </div>
                 <i className="fas fa-lock text-xs text-muted-foreground shrink-0"></i>
@@ -170,9 +172,9 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             <div className="pt-3 text-center border-t border-border">
-              <p className="text-xs text-muted-foreground">Need a staff account?</p>
+              <p className="text-xs text-muted-foreground">{t('auth.needStaffAccount')}</p>
               <p className="text-xs font-medium text-brand-700 dark:text-[#bef264] mt-0.5">
-                Contact your restaurant owner or manager
+                {t('auth.contactOwner')}
               </p>
             </div>
           </div>
@@ -186,23 +188,23 @@ export const LoginScreen: React.FC = () => {
                 onClick={() => setAuthPath('CHOICE')}
                 className="h-8 w-8 rounded-lg bg-slate-100 dark:bg-[#16251d] inline-flex items-center justify-center text-[#0e1a13] dark:text-[#f0f5f1] hover:bg-slate-200 dark:hover:bg-[#1e3228] transition-colors border border-border shrink-0 cursor-pointer"
               >
-                <i className="fas fa-arrow-left text-xs"></i>
+                <i className="fas fa-arrow-left rtl:rotate-180 text-xs"></i>
               </button>
-              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">Guest Persona</h2>
+              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">{t('auth.guestPersona')}</h2>
             </div>
 
             {error && (
               <div className="bg-rose-50 dark:bg-rose-950 border border-rose-400 dark:border-rose-700 p-2.5 rounded-lg text-rose-900 dark:text-rose-100 text-xs font-medium text-center">
-                <i className="fas fa-circle-exclamation mr-1.5"></i> {error}
+                <i className="fas fa-circle-exclamation me-1.5"></i> {error}
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">Alias Identifier</label>
+              <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">{t('auth.aliasIdentifier')}</label>
               <input
                 required
                 autoFocus
-                placeholder="e.g. Alex, Table Guest"
+                placeholder={t('auth.aliasPlaceholder')}
                 value={guestName}
                 onChange={e => setGuestName(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg bg-slate-50 dark:bg-[#16251d] border border-border text-[#0e1a13] dark:text-[#f0f5f1] text-sm focus:border-brand-600 dark:focus:border-[#84cc16] outline-none transition-colors placeholder:text-slate-500 dark:placeholder:text-slate-400"
@@ -210,7 +212,7 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">Visual Proxy Identity</label>
+              <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">{t('auth.visualIdentity')}</label>
               <div className="grid grid-cols-3 gap-2">
                 {GUEST_AVATARS.map((av, i) => (
                   <button
@@ -231,7 +233,7 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             <Button type="submit" isLoading={isLoading} className="w-full h-10 text-sm whitespace-nowrap shrink-0">
-              Initialize Session
+              {t('auth.initializeSession')}
             </Button>
           </form>
         )}
@@ -244,14 +246,14 @@ export const LoginScreen: React.FC = () => {
                 onClick={() => setAuthPath('CHOICE')}
                 className="h-8 w-8 rounded-lg bg-slate-100 dark:bg-[#16251d] inline-flex items-center justify-center text-[#0e1a13] dark:text-[#f0f5f1] hover:bg-slate-200 dark:hover:bg-[#1e3228] transition-colors border border-border shrink-0 cursor-pointer"
               >
-                <i className="fas fa-arrow-left text-xs"></i>
+                <i className="fas fa-arrow-left rtl:rotate-180 text-xs"></i>
               </button>
-              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">Auth Console</h2>
+              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">{t('auth.authConsole')}</h2>
             </div>
 
             {error && (
               <div className="bg-rose-50 dark:bg-rose-950 border border-rose-400 dark:border-rose-700 p-2.5 rounded-lg text-rose-900 dark:text-rose-100 text-xs font-medium text-center">
-                <i className="fas fa-circle-exclamation mr-1.5"></i> {error}
+                <i className="fas fa-circle-exclamation me-1.5"></i> {error}
               </div>
             )}
 
@@ -262,18 +264,18 @@ export const LoginScreen: React.FC = () => {
               className="w-full h-10 bg-white dark:bg-[#16251d] text-slate-900 dark:text-white rounded-lg inline-flex items-center justify-center gap-2 font-medium text-sm hover:bg-slate-100 dark:hover:bg-[#1e3228] transition-colors border border-border cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" className="w-4 h-4 shrink-0" alt="Google" />
-              Continue with Google
+              {t('auth.continueGoogle')}
             </button>
 
             <div className="flex items-center gap-2.5 text-muted-foreground">
               <div className="h-px flex-1 bg-border"></div>
-              <span className="text-[11px] font-medium whitespace-nowrap">or use email</span>
+              <span className="text-[11px] font-medium whitespace-nowrap">{t('auth.orUseEmail')}</span>
               <div className="h-px flex-1 bg-border"></div>
             </div>
 
             <form onSubmit={handleStaffSubmit} className="space-y-3">
               <div className="space-y-1">
-                <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">Secure Link (Email)</label>
+                <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">{t('auth.emailLabel')}</label>
                 <input
                   required
                   type="email"
@@ -286,13 +288,13 @@ export const LoginScreen: React.FC = () => {
 
               <div className="space-y-1">
                 <div className="flex justify-between items-center gap-2">
-                  <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1]">Passphrase</label>
+                  <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1]">{t('auth.passwordLabel')}</label>
                   <button
                     type="button"
                     onClick={() => setStaffMode('FORGOT_PASSWORD')}
                     className="text-xs text-brand-700 dark:text-[#bef264] font-medium hover:underline cursor-pointer whitespace-nowrap"
                   >
-                    Forgot password?
+                    {t('auth.forgotPassword')}
                   </button>
                 </div>
                 <input
@@ -306,12 +308,12 @@ export const LoginScreen: React.FC = () => {
               </div>
 
               <Button type="submit" isLoading={isLoading} className="w-full h-10 text-sm whitespace-nowrap shrink-0">
-                Verify Authority
+                {t('auth.verifyAuthority')}
               </Button>
             </form>
 
             <p className="text-center text-xs text-muted-foreground">
-              Staff accounts are provisioned by your Manager or Owner
+              {t('auth.staffProvisionedNote')}
             </p>
           </div>
         )}
@@ -324,14 +326,14 @@ export const LoginScreen: React.FC = () => {
                 onClick={() => { setStaffMode('SIGN_IN'); setResetSentTo(null); setError(null); }}
                 className="h-8 w-8 rounded-lg bg-slate-100 dark:bg-[#16251d] inline-flex items-center justify-center text-[#0e1a13] dark:text-[#f0f5f1] hover:bg-slate-200 dark:hover:bg-[#1e3228] transition-colors border border-border shrink-0 cursor-pointer"
               >
-                <i className="fas fa-arrow-left text-xs"></i>
+                <i className="fas fa-arrow-left rtl:rotate-180 text-xs"></i>
               </button>
-              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">Reset Password</h2>
+              <h2 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">{t('auth.resetPassword')}</h2>
             </div>
 
             {error && (
               <div className="bg-rose-50 dark:bg-rose-950 border border-rose-400 dark:border-rose-700 p-2.5 rounded-lg text-rose-900 dark:text-rose-100 text-xs font-medium text-center">
-                <i className="fas fa-circle-exclamation mr-1.5"></i> {error}
+                <i className="fas fa-circle-exclamation me-1.5"></i> {error}
               </div>
             )}
 
@@ -341,22 +343,22 @@ export const LoginScreen: React.FC = () => {
                   <i className="fas fa-envelope-circle-check"></i>
                 </div>
                 <p className="text-slate-700 dark:text-slate-200 text-sm">
-                  We sent a password reset link to <strong className="text-[#0e1a13] dark:text-white">{resetSentTo}</strong>
+                  {t('auth.resetSentPrefix')} <strong className="text-[#0e1a13] dark:text-white">{resetSentTo}</strong>
                 </p>
                 <Button
                   onClick={() => { setStaffMode('SIGN_IN'); setResetSentTo(null); }}
                   className="w-full h-10 text-sm whitespace-nowrap shrink-0"
                 >
-                  Sign In
+                  {t('common.signIn')}
                 </Button>
               </div>
             ) : (
               <form onSubmit={handlePasswordReset} className="space-y-3">
                 <p className="text-muted-foreground text-sm leading-snug">
-                  Enter your email address and we will send a password reset link.
+                  {t('auth.resetIntro')}
                 </p>
                 <div className="space-y-1">
-                  <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">Secure Link (Email)</label>
+                  <label className="text-sm font-medium text-[#0e1a13] dark:text-[#f0f5f1] block">{t('auth.emailLabel')}</label>
                   <input
                     required
                     type="email"
@@ -367,7 +369,7 @@ export const LoginScreen: React.FC = () => {
                   />
                 </div>
                 <Button type="submit" isLoading={isLoading} className="w-full h-10 text-sm whitespace-nowrap shrink-0">
-                  Get Reset Link
+                  {t('auth.getResetLink')}
                 </Button>
               </form>
             )}
@@ -380,9 +382,9 @@ export const LoginScreen: React.FC = () => {
               <i className="fas fa-hourglass-half"></i>
             </div>
             <div className="space-y-1.5">
-              <h3 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">Handshake Pending</h3>
+              <h3 className="text-base font-semibold text-[#0e1a13] dark:text-[#f0f5f1] tracking-tight">{t('auth.handshakePending')}</h3>
               <p className="text-muted-foreground text-sm leading-snug">
-                Your identity payload has been transmitted. A System Controller must verify your claims before activation.
+                {t('auth.handshakeDesc')}
               </p>
             </div>
             <Button
@@ -390,7 +392,7 @@ export const LoginScreen: React.FC = () => {
               onClick={() => setAuthPath('CHOICE')}
               className="w-full h-10 text-sm whitespace-nowrap shrink-0"
             >
-              Return to Landing
+              {t('auth.returnToLanding')}
             </Button>
           </div>
         )}

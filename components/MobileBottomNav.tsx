@@ -1,5 +1,6 @@
 import React from 'react';
 import { Permission, Role, RoleDefinition } from '../types';
+import { useTranslation } from '../hooks/useTranslation';
 
 export type MobileNavGroup = 'BILLING' | 'REPORTS' | 'INVENTORY' | 'SETTINGS';
 
@@ -23,6 +24,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onChangeView,
   badges,
 }) => {
+  const { t } = useTranslation();
   if (userRole === 'guest') return null;
 
   const userRoleDef = roleDefinitions.find((r) => r.id === userRole);
@@ -78,7 +80,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }> = [
     {
       id: 'BILLING',
-      label: 'Billing',
+      label: t('nav.billing'),
       icon: 'fa-receipt',
       targetView: billingView,
       visible: canBilling,
@@ -86,14 +88,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     },
     {
       id: 'REPORTS',
-      label: 'Reports',
+      label: t('nav.reports'),
       icon: 'fa-chart-column',
       targetView: 'ADMIN_SALES',
       visible: canReports,
     },
     {
       id: 'INVENTORY',
-      label: 'Inventory',
+      label: t('nav.inventory'),
       icon: 'fa-boxes-stacked',
       targetView: inventoryView,
       visible: canInventory,
@@ -101,19 +103,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     },
     {
       id: 'SETTINGS',
-      label: 'Settings',
+      label: t('nav.settings'),
       icon: 'fa-gear',
       targetView: 'ADMIN_SETTINGS',
       visible: true,
     },
   ];
-  const tabs = allTabs.filter((t) => t.visible);
+  const tabs = allTabs.filter((tItem) => tItem.visible);
 
   if (tabs.length < 2) return null;
 
   return (
     <nav
-      aria-label="Mobile navigation"
+      aria-label={t('nav.mobileNavigation')}
       className="fixed bottom-0 left-0 right-0 z-30 md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
     >
       <div

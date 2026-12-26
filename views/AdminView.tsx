@@ -4,6 +4,7 @@ import { AreaChart, Area, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveCo
 import { Order, OrderStatus, MenuItem, MenuCategory, Ingredient, Review, Table, AuditLog, Reservation, UserProfile, RoleDefinition, ActionOutcome, ReservationStatus, UserStatus, MenuItemStatus, Permission, Task, TaskStatus, TaskPriority, Role, ShiftRecord, ShiftStatus, OrganizationProfile, OrganizationPlan, OrganizationStatus, SubscriptionRecord } from '../types';
 import { OrderInspectorModal, ConfirmationModal, TaskEditModal } from '../components/Modals';
 import { Button } from '../components/Button';
+import { useTranslation } from '../hooks/useTranslation';
 import { db } from '../services/databaseService';
 import { digitizeMenuFromImage } from '../services/geminiService';
 import { QRCodeSVG } from 'qrcode.react';
@@ -639,6 +640,7 @@ const AdminView: React.FC<AdminViewProps> = ({
     initialInventorySubTab,
     onConsumeInventorySubTab
 }) => {
+    const { t } = useTranslation();
     const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
     const [staffRegError, setStaffRegError] = useState<string | null>(null);
     const [staffRegSuccess, setStaffRegSuccess] = useState<string | null>(null);
@@ -1807,18 +1809,18 @@ const AdminView: React.FC<AdminViewProps> = ({
                 <div className="min-w-0">
                   <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2 leading-tight">
                       <span className="truncate">
-                      {activeSection === 'ADMIN_FLOOR' && 'Tables & Floor'}
-                      {activeSection === 'ADMIN_SALES' && 'Sales Reports'}
-                      {activeSection === 'ADMIN_INVENTORY' && 'Inventory & Procurement'}
-                      {activeSection === 'ADMIN_MENU' && 'Items & Menu'}
-                      {activeSection === 'ADMIN_AUDIT' && 'Audit Trail'}
+                      {activeSection === 'ADMIN_FLOOR' && t('nav.tables')}
+                      {activeSection === 'ADMIN_SALES' && t('reports.salesReports')}
+                      {activeSection === 'ADMIN_INVENTORY' && t('nav.inventoryProcurement')}
+                      {activeSection === 'ADMIN_MENU' && t('nav.itemsMenu')}
+                      {activeSection === 'ADMIN_AUDIT' && t('nav.auditTrail')}
                       {activeSection === 'ADMIN_FEEDBACK' && 'Guest Insights'}
-                      {activeSection === 'ADMIN_RESERVATIONS' && 'Reservations'}
-                      {activeSection === 'ADMIN_STAFF' && 'Staff'}
-                      {activeSection === 'ADMIN_APPROVALS' && 'Approvals'}
-                      {activeSection === 'ADMIN_ROLES' && 'Roles'}
-                      {activeSection === 'ADMIN_TASKS' && 'Tasks'}
-                      {activeSection === 'ADMIN_BILLING' && 'Subscription'}
+                      {activeSection === 'ADMIN_RESERVATIONS' && t('nav.reservations')}
+                      {activeSection === 'ADMIN_STAFF' && t('nav.staff')}
+                      {activeSection === 'ADMIN_APPROVALS' && t('nav.approvals')}
+                      {activeSection === 'ADMIN_ROLES' && t('nav.roles')}
+                      {activeSection === 'ADMIN_TASKS' && t('nav.tasks')}
+                      {activeSection === 'ADMIN_BILLING' && t('nav.subscription')}
                       </span>
                       <span className="w-2 h-2 shrink-0 rounded-full bg-blue-700 dark:bg-amber-400"></span>
                   </h2>
@@ -3552,8 +3554,8 @@ const AdminView: React.FC<AdminViewProps> = ({
                         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm px-4 pt-1 flex items-center justify-between gap-4">
                             <div className="flex items-center gap-6">
                                 {[
-                                    { id: 'ITEMS' as const, label: 'Items', count: menu.length },
-                                    { id: 'CATEGORIES' as const, label: 'Categories', count: categories.length },
+                                    { id: 'ITEMS' as const, label: t('common.items'), count: menu.length },
+                                    { id: 'CATEGORIES' as const, label: t('common.categories'), count: categories.length },
                                 ].map((tab) => {
                                     const active = menuSubTab === tab.id;
                                     return (
@@ -3585,13 +3587,13 @@ const AdminView: React.FC<AdminViewProps> = ({
                             <>
                                 <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                                     <div className="relative flex-1 min-w-0">
-                                        <i className="fas fa-search text-xs text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                                        <i className="fas fa-search text-xs text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
                                         <input
                                             type="search"
                                             value={menuSearch}
                                             onChange={(e) => setMenuSearch(e.target.value)}
-                                            placeholder="Search items or categories..."
-                                            className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm text-sm text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-blue-600"
+                                            placeholder={t('inventory.searchPlaceholder')}
+                                            className="w-full min-h-[42px] ps-9 pe-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm text-sm text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-blue-600"
                                         />
                                     </div>
                                     <div className="flex items-center gap-2 shrink-0">
@@ -3603,7 +3605,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 className="min-h-[42px] px-4 rounded-full bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
                                             >
                                                 <i className="fas fa-plus text-xs"></i>
-                                                Add Item
+                                                {t('common.addItem')}
                                             </button>
                                         )}
                                         {canManageMenu && onSaveCategory && (
@@ -3613,7 +3615,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 className="min-h-[42px] px-4 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                             >
                                                 <i className="fas fa-arrow-up-down text-xs"></i>
-                                                Reorder
+                                                {t('common.reorder')}
                                             </button>
                                         )}
                                     </div>
@@ -3621,7 +3623,7 @@ const AdminView: React.FC<AdminViewProps> = ({
 
                                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                                     {([
-                                        { id: 'ALL', label: 'All' },
+                                        { id: 'ALL', label: t('common.all') },
                                         { id: 'UNAVAILABLE', label: 'Unavailable' },
                                         { id: 'HIDDEN', label: 'Hidden from Guest' },
                                     ] as const).map((f) => (

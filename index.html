@@ -87,10 +87,17 @@
         } else {
           document.documentElement.classList.remove('dark');
         }
+        try {
+          var savedLang = localStorage.getItem('irsw_lang') || localStorage.getItem('irsw_app_language') || 'en';
+          var allowed = ['en', 'am', 'om', 'sw', 'ar', 'fr', 'es'];
+          if (allowed.indexOf(savedLang) === -1) savedLang = 'en';
+          document.documentElement.lang = savedLang;
+          document.documentElement.dir = savedLang === 'ar' ? 'rtl' : 'ltr';
+        } catch(e) {}
         window.global = window.global || window;
       })();
     </script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
       html {

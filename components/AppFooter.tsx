@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from '../hooks/useTranslation';
 
 /**
  * Single editable contact email for the application footer and help guide.
@@ -18,6 +19,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({
   variant = 'default',
   className = '',
 }) => {
+  const { t } = useTranslation();
   const year = new Date().getFullYear();
 
   const surfaceClasses =
@@ -60,7 +62,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({
                 className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
               >
                 <i className="fas fa-location-dot text-[10px]" aria-hidden="true"></i>
-                <span>Find Us</span>
+                <span>{t('nav.findUs')}</span>
               </button>
             </>
           )}
@@ -74,7 +76,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({
                 className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap rounded-sm focus:outline-none focus-visible:ring-2 transition-colors cursor-pointer ${linkClasses}`}
               >
                 <i className="fas fa-circle-question text-[10px]" aria-hidden="true"></i>
-                <span>Help &amp; Guide</span>
+                <span>{t('nav.helpGuide')}</span>
               </button>
             </>
           )}
