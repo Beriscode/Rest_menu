@@ -45,15 +45,32 @@ const initApp = () => {
         }).catch(() => {});
       }
     } else {
+      const host = window.location.hostname || '';
+      const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+      const isHttpsOrLocal = window.location.protocol === 'https:' || isLocalhost;
+      const isAiStudioDevHost = host.startsWith('ais-dev-');
       const isSecure = window.isSecureContext;
       const hasValidOrigin = window.location.origin !== 'null' && !!window.location.host;
 
-      if (isSecure && hasValidOrigin) {
+      if (isSecure && hasValidOrigin && isHttpsOrLocal && !isAiStudioDevHost) {
         window.addEventListener('load', () => {
-          const swPath = './sw.js';
-          
-          navigator.serviceWorker.register(swPath, { scope: './' })
+          navigator.serviceWorker
+            .register('/sw.js', { scope: '/' })
             .then(registration => {
+              // Promote waiting worker automatically if a fresh build is queued
+              if (registration.waiting) {
+                registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+              registration.addEventListener('updatefound', () => {
+                const installing = registration.installing;
+                if (!installing) return;
+                installing.addEventListener('statechange', () => {
+                  if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                    installing.postMessage({ type: 'SKIP_WAITING' });
+                  }
+                });
+              });
+              registration.update().catch(() => {});
               console.debug('IRSW Service Worker active. Scope:', registration.scope);
             })
             .catch((e: unknown) => {
@@ -68,7 +85,7 @@ const initApp = () => {
             });
         });
       } else {
-        console.debug('IRSW Service Worker bypassed: Insecure context or restricted sandbox detected.');
+        console.debug('IRSW Service Worker bypassed: Non-eligible host or insecure context.');
       }
     }
   }

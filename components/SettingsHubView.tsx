@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { MenuItem, Order, OrganizationProfile, Permission, Role, RoleDefinition, UserProfile } from '../types';
 import { exportTenantRecordsCsv } from './SubscriptionGateViews';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsHubViewProps {
   user: UserProfile;
@@ -207,13 +208,16 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-5 pb-24 md:pb-8">
-      <header className="px-1">
-        <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Settings
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Manage your restaurant workspace, hardware, payments, and team access
-        </p>
+      <header className="px-1 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Settings
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Manage your restaurant workspace, hardware, payments, and team access
+          </p>
+        </div>
+        <PWAInstallButton />
       </header>
 
       <div className="space-y-2.5">

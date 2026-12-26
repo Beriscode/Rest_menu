@@ -1,22 +1,47 @@
+/**
+ * IRSW App-Shell Service Worker
+ *
+ * Scope: Static app-shell assets only (HTML, JS, CSS, manifest, icons).
+ * Live data (Firebase, Firestore, Auth, Functions, Storage, /api/*) is always
+ * fetched directly from the network and never queued or cached here.
+ */
 
-const CACHE_NAME = 'irsw-v10-rest-menu';
-const DB_NAME = 'IRSW_OFFLINE_DB';
-const STORE_NAME = 'offline_orders';
+const CACHE_NAME = 'irsw-app-shell-v1';
 
-let isSyncing = false;
-
-const STATIC_ASSETS = [
-  './index.html',
-  './manifest.json',
-  './rest-menu-logo.svg'
+const APP_SHELL_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/pwa-icon.svg',
+  '/pwa-icon-maskable.svg',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-192x192.png',
+  '/pwa-maskable-512x512.png',
+  '/apple-touch-icon.png',
 ];
 
-function isDevOrViteRequest(url) {
-  const host = url.hostname || '';
+const BYPASSED_HOST_SUFFIXES = [
+  'firestore.googleapis.com',
+  'identitytoolkit.googleapis.com',
+  'securetoken.googleapis.com',
+  'firebaseio.com',
+  'firebasestorage.googleapis.com',
+  'firebaseinstallations.googleapis.com',
+  'cloudfunctions.net',
+  'googleapis.com',
+];
+
+function isBypassedHost(hostname) {
+  const host = (hostname || '').toLowerCase();
+  if (host.startsWith('ais-dev-')) return true;
+  return BYPASSED_HOST_SUFFIXES.some(
+    (suffix) => host === suffix || host.endsWith('.' + suffix)
+  );
+}
+
+function isDevModuleRequest(url) {
   const path = url.pathname || '';
-  if (host === 'localhost' || host === '127.0.0.1' || host.startsWith('ais-dev-')) {
-    return true;
-  }
   if (
     path.startsWith('/node_modules/') ||
     path.startsWith('/@') ||
@@ -28,230 +53,159 @@ function isDevOrViteRequest(url) {
   ) {
     return true;
   }
-  if (url.searchParams.has('v') || url.searchParams.has('t') || url.searchParams.has('import')) {
-    return true;
-  }
-  return false;
+  return (
+    url.searchParams.has('v') ||
+    url.searchParams.has('t') ||
+    url.searchParams.has('import')
+  );
 }
 
-/**
- * Initializes/Opens the atomic storage node with safety checks
- */
-function openDB() {
-  return new Promise((resolve, reject) => {
-    try {
-      if (!self.indexedDB) {
-        const err = new Error('IndexedDB not supported in this environment');
-        console.error('[SW DB] Critical Error:', err.message);
-        return reject(err);
-      }
-      const request = indexedDB.open(DB_NAME, 1);
-      request.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-          console.debug('[SW DB] Init: Object store created:', STORE_NAME);
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = (e) => {
-        console.error('[SW DB] Connection Failure:', request.error);
-        reject(request.error);
-      };
-    } catch (e) {
-      console.error('[SW DB] Exception during startup:', e);
-      reject(e);
-    }
-  });
+function isStaticAssetRequest(url) {
+  const path = url.pathname || '';
+  return (
+    path.startsWith('/assets/') ||
+    /\.(js|css|png|jpg|jpeg|webp|svg|ico|woff|woff2|webmanifest)$/i.test(path)
+  );
 }
 
-/**
- * Persists order payload to local cache
- */
-async function saveOrderLocally(orderData) {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.add({ data: orderData, timestamp: Date.now(), synced: false });
-      
-      tx.oncomplete = () => {
-        console.debug('[SW Storage] Sync Queue: Order buffered successfully');
-        resolve();
-      };
-      tx.onerror = () => {
-        const err = tx.error || new Error('Storage Transaction Aborted');
-        console.error('[SW Storage] Write Error:', err);
-        reject(err);
-      };
-    });
-  } catch (err) {
-    console.error("[SW Storage] High-level Write Failure:", err.message);
-    throw err;
+function isSafeToCache(request, response) {
+  if (!response || response.status !== 200 || response.type !== 'basic') {
+    return false;
   }
-}
-
-/**
- * Retrieves un-synchronized orders from storage
- */
-async function getQueuedOrders() {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.getAll();
-      
-      request.onsuccess = () => resolve(request.result || []);
-      request.onerror = () => {
-        console.error('[SW Sync] Read Request Error:', request.error);
-        reject(request.error);
-      };
-    });
-  } catch (err) {
-    console.error("[SW Sync] Retrieval Operation Aborted:", err.message);
-    return [];
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const path = new URL(request.url).pathname || '';
+  // Guard against SPA fallback index.html poisoning JS/CSS/icon cache slots
+  if (
+    /\.(js|css|png|svg|ico|woff|woff2|webmanifest)$/i.test(path) &&
+    contentType.includes('text/html')
+  ) {
+    return false;
   }
-}
-
-/**
- * Purges sync queue after successful transmission
- */
-async function clearQueuedOrders() {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.clear();
-      
-      tx.oncomplete = () => {
-        console.debug('[SW Storage] Queue Cleanup: Purge success');
-        resolve();
-      };
-      tx.onerror = () => {
-        const err = tx.error || new Error('Cleanup Transaction Aborted');
-        console.error('[SW Storage] Purge Error:', err);
-        reject(err);
-      };
-    });
-  } catch (err) {
-    console.error("[SW Storage] High-level Purge Failure:", err.message);
-  }
+  return true;
 }
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  if (self.caches) {
-    event.waitUntil(caches.open(CACHE_NAME).then(c => {
-      return Promise.all(STATIC_ASSETS.map(url => {
-        const isExternal = url.startsWith('http');
-        const request = new Request(url, isExternal ? { mode: 'no-cors' } : {});
-        return c.add(request).catch(err => {
-          console.debug(`[SW Cache] Skipped Resource ${url}:`, err.message);
-        });
-      }));
-    }));
-  }
+  if (!self.caches) return;
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        APP_SHELL_ASSETS.map((url) =>
+          cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+        )
+      )
+    )
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  if (self.caches) {
-    event.waitUntil(
-      caches.keys()
-        .then(keys => Promise.all(keys.map(k => (k !== CACHE_NAME ? caches.delete(k) : Promise.resolve()))))
-        .then(() => self.clients.claim())
-    );
-  } else {
-    event.waitUntil(self.clients.claim());
-  }
+  event.waitUntil(
+    (async () => {
+      if (self.caches) {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+        );
+      }
+      await self.clients.claim();
+    })()
+  );
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  const url = new URL(request.url);
+  if (request.method !== 'GET' || !self.caches) return;
 
-  // Handle Order Syncing Node
-  if (url.pathname.includes('/api/sync-order') && request.method === 'POST') {
-    event.respondWith(
-      fetch(request.clone()).catch(async (fetchErr) => {
-        console.warn('[SW Network] Sync-order uplink failed. Fallback to local buffer.');
-        try {
-          const body = await request.clone().json();
-          await saveOrderLocally(body);
-          return new Response(JSON.stringify({ offline: true, buffered: true }), { 
-            headers: { 'Content-Type': 'application/json' } 
-          });
-        } catch (storageErr) {
-          console.error('[SW Storage] Critical: Buffer failed during offline event:', storageErr.message);
-          return new Response(JSON.stringify({ error: 'Local storage failure', detail: storageErr.message }), { 
-            status: 500,
-            headers: { 'Content-Type': 'application/json' }
-          });
-        }
-      })
-    );
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
     return;
   }
 
-  // Never intercept non-GET, non-HTTP(S), cross-origin, or Vite dev-server module requests
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  // Always bypass Firebase, Auth, Firestore, Realtime DB, Functions, and dev hosts
+  if (isBypassedHost(url.hostname)) return;
+
+  // Bypass all cross-origin requests (APIs, fonts, payment gateways, maps, etc.)
+  if (url.origin !== self.location.origin) return;
+
+  // Always bypass backend API routes, Firebase reserved paths, and Vite dev modules
   if (
-    request.method !== 'GET' ||
-    !url.protocol.startsWith('http') ||
-    url.origin !== self.location.origin ||
-    isDevOrViteRequest(url) ||
-    !self.caches
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/api' ||
+    url.pathname.startsWith('/__/') ||
+    url.pathname === '/sw.js' ||
+    isDevModuleRequest(url)
   ) {
     return;
   }
 
-  // Network-first in production so fresh builds take effect immediately, falling back to cache offline
-  event.respondWith(
-    fetch(request)
-      .then(res => {
-        if (res && res.status === 200 && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put(request, clone)).catch(e => {
-            console.debug('[SW Cache] Persistence error:', e.message);
-          });
+  // Navigation / HTML: Network-first so deploys take effect immediately
+  const acceptHeader = request.headers.get('accept') || '';
+  const isNavigation =
+    request.mode === 'navigate' ||
+    acceptHeader.includes('text/html') ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html';
+
+  if (isNavigation) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (isSafeToCache(request, response)) {
+            const copy = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => {
+                cache.put('/index.html', copy.clone());
+                cache.put(request, copy);
+              })
+              .catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cached =
+            (await caches.match(request)) ||
+            (await caches.match('/index.html')) ||
+            (await caches.match('/'));
+          return cached || Response.error();
+        })
+    );
+    return;
+  }
+
+  // Static app-shell assets: Stale-while-revalidate
+  if (isStaticAssetRequest(url)) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((response) => {
+            if (isSafeToCache(request, response)) {
+              cache.put(request, response.clone()).catch(() => undefined);
+            }
+            return response;
+          })
+          .catch(() => undefined);
+
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
         }
-        return res;
+        const networkResponse = await networkPromise;
+        return networkResponse || Response.error();
       })
-      .catch(() => caches.match(request))
-  );
+    );
+  }
 });
 
-/**
- * Background Sync Simulation Node
- */
-self.addEventListener('message', async (event) => {
-  if (event.data && event.data.type === 'CHECK_SYNC' && !isSyncing) {
-    isSyncing = true;
-    console.debug('[SW Sync] Uplink detected. Processing buffered signals...');
-    try {
-      const queued = await getQueuedOrders();
-      if (queued.length > 0) {
-        const clients = await self.clients.matchAll();
-        if (clients.length === 0) {
-          console.warn('[SW Sync] No active UI layers detected for message propagation.');
-          isSyncing = false;
-          return;
-        }
-        clients.forEach(c => c.postMessage({ 
-          type: 'SYNC_ORDERS', 
-          orders: queued.map(q => q.data),
-          count: queued.length
-        }));
-        await clearQueuedOrders();
-        console.debug(`[SW Sync] Operation successful. Synchronized ${queued.length} orders.`);
-      } else {
-        console.debug('[SW Sync] Queue empty. No pending signals.');
-      }
-    } catch (err) {
-      console.error("[SW Sync] Critical protocol interruption:", err.message);
-    } finally {
-      isSyncing = false;
-    }
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
   }
 });

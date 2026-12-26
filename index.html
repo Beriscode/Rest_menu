@@ -3,13 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#1d4ed8">
-    <link rel="manifest" href="./manifest.json">
-    <link rel="icon" type="image/svg+xml" href="./rest-menu-logo.svg">
-    <link rel="apple-touch-icon" href="./rest-menu-logo.svg">
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="IRSW" />
+    <meta name="theme-color" content="#1D4ED8" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/pwa-icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Rest_Menu – Intelligent Restaurant Management System</title>
     <meta name="description" content="Rest_Menu – Intelligent Restaurant Management System. Intelligent Operations. Exceptional Experiences." />
     <meta property="og:title" content="Rest_Menu – Intelligent Restaurant Management System" />
@@ -55,9 +56,9 @@
           }
         });
 
-        // Pre-boot guard: if a legacy dev Service Worker is controlling a dev/preview host, purge and reload once
+        // Pre-boot guard: purge any legacy Service Worker on AI Studio dev preview hosts (ais-dev-*)
         var host = window.location.hostname || '';
-        var isDevHost = host === 'localhost' || host === '127.0.0.1' || host.indexOf('ais-dev-') === 0;
+        var isDevHost = host.indexOf('ais-dev-') === 0;
         if (isDevHost && 'serviceWorker' in navigator) {
           var hadController = !!navigator.serviceWorker.controller;
           navigator.serviceWorker.getRegistrations().then(function(regs) {
