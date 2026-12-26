@@ -2,7 +2,12 @@ import React, { useState } from 'react';
 import { ENABLE_MOCK_TENANT_SWITCHER } from '../lib/mockTenantConfig';
 import { useMockTenant } from '../contexts/MockTenantContext';
 
-export const MockTenantSwitcher: React.FC = () => {
+interface MockTenantSwitcherProps {
+  /** Whether the user is allowed to see the "Try Demo Simulator" entry button while in Live mode or pre-login. */
+  canShowEntry?: boolean;
+}
+
+export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowEntry = true }) => {
   const [isOpen, setIsOpen] = useState(false);
   const {
     enabled,
@@ -28,31 +33,32 @@ export const MockTenantSwitcher: React.FC = () => {
   } = useMockTenant();
 
   if (!ENABLE_MOCK_TENANT_SWITCHER || !enabled) return null;
+  if (!isMockModeActive && !canShowEntry) return null;
 
   const activeUserCount = users.filter((u) => !u.archived).length;
   const maxRecLabel = Number.isFinite(entitlements.maxRecords) ? entitlements.maxRecords : '∞';
   const maxUserLabel = Number.isFinite(entitlements.maxUsers) ? entitlements.maxUsers : '∞';
 
   return (
-    <div className="fixed bottom-24 right-3 sm:bottom-20 sm:right-4 z-40 flex flex-col items-end gap-2 font-sans">
+    <div className="fixed bottom-20 right-4 z-40 flex flex-col items-end gap-2 font-sans">
       {isOpen && (
         <div className="w-[310px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl bg-slate-900 text-white border border-slate-700 shadow-2xl overflow-hidden">
           <header className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
-                Test Mode: Tenant Switcher
+                Demo Simulator
               </p>
               <p className="text-xs text-slate-300 truncate">
                 {isMockModeActive
                   ? `${activeTenant.name} · ${activeTier.toUpperCase()}`
-                  : 'Inactive (using live auth/data)'}
+                  : 'Practice risk-free with sample data'}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setIsOpen(false)}
               className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer"
-              aria-label="Close Test Mode Switcher"
+              aria-label="Close Demo Simulator"
             >
               <i className="fas fa-times text-xs"></i>
             </button>
@@ -66,6 +72,7 @@ export const MockTenantSwitcher: React.FC = () => {
                   type="button"
                   onClick={dismissSwitchNotice}
                   className="text-amber-200 hover:text-white cursor-pointer"
+                  aria-label="Dismiss notice"
                 >
                   <i className="fas fa-times"></i>
                 </button>
@@ -73,25 +80,44 @@ export const MockTenantSwitcher: React.FC = () => {
             )}
 
             {/* Mode Toggle */}
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-              <span className="font-semibold text-slate-200">Mock Sandbox Mode</span>
+            <div className="flex flex-col gap-2 pb-2.5 border-b border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-200">
+                  {isMockModeActive ? 'Simulator Active' : 'Simulator Mode'}
+                </span>
+                <span
+                  className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                    isMockModeActive
+                      ? 'bg-amber-400/20 text-amber-300'
+                      : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  {isMockModeActive ? 'Practice Data' : 'Live'}
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => (isMockModeActive ? exitMockMode() : enterMockMode())}
-                className={`h-7 px-3 rounded-lg text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                onClick={() => {
+                  if (isMockModeActive) {
+                    exitMockMode();
+                  } else {
+                    enterMockMode();
+                  }
+                }}
+                className={`w-full h-9 px-3 rounded-lg text-[11px] font-bold tracking-wide cursor-pointer transition-colors ${
                   isMockModeActive
                     ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                    : 'bg-blue-600 hover:bg-blue-500 text-white'
+                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                 }`}
               >
-                {isMockModeActive ? 'Exit Test Mode' : 'Enter Test Mode'}
+                {isMockModeActive ? 'Exit Simulator (Back to Live)' : 'Try Demo Simulator'}
               </button>
             </div>
 
             {/* Tenant Picker */}
             <div className="space-y-1.5">
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                1. Mock Tenant (3 Isolated)
+                1. Sample Restaurant
               </label>
               <div className="space-y-1">
                 {tenants.map((t) => {
@@ -149,7 +175,7 @@ export const MockTenantSwitcher: React.FC = () => {
                 {/* Live Subscription Tier Toggle */}
                 <div className="space-y-1.5">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    3. Subscription Tier (Upgrade / Downgrade)
+                    3. Subscription Plan Preview
                   </label>
                   <div className="grid grid-cols-2 gap-1.5 bg-slate-800 p-1 rounded-xl border border-white/10">
                     {(['basic', 'pro'] as const).map((tier) => (
@@ -225,7 +251,7 @@ export const MockTenantSwitcher: React.FC = () => {
                   className="w-full h-8 rounded-lg border border-white/15 hover:bg-white/10 text-[11px] font-semibold text-slate-200 cursor-pointer transition-colors"
                 >
                   <i className="fas fa-rotate-left mr-1.5"></i>
-                  Reset Current Tenant Seed
+                  Reset Demo
                 </button>
               </>
             )}
@@ -240,14 +266,14 @@ export const MockTenantSwitcher: React.FC = () => {
         className={`h-9 px-3 rounded-xl border shadow-lg flex items-center gap-2 text-xs font-bold cursor-pointer transition-colors ${
           isMockModeActive
             ? 'bg-slate-900 text-amber-300 border-amber-400 hover:bg-slate-800'
-            : 'bg-slate-900 text-slate-100 border-slate-700 hover:border-blue-500'
+            : 'bg-slate-900 text-slate-100 border-slate-700 hover:border-amber-400'
         }`}
       >
-        <i className={`fas ${isMockModeActive ? 'fa-flask' : 'fa-sliders'} text-[11px]`}></i>
+        <i className={`fas ${isMockModeActive ? 'fa-flask' : 'fa-play-circle'} text-[11px]`}></i>
         <span className="whitespace-nowrap">
           {isMockModeActive
-            ? `Test Mode: ${activeTenant.name} (${activeTier.toUpperCase()} · ${String(activeRole)})`
-            : 'Test Mode: Tenant Switcher'}
+            ? `Simulator: ${activeTenant.name} (${String(activeRole)})`
+            : 'Try Demo Simulator'}
         </span>
       </button>
     </div>

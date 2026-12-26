@@ -13,9 +13,10 @@ interface ProfileViewProps {
   activeShift?: ShiftRecord | null;
   recentShifts?: ShiftRecord[];
   onOpenShiftModal?: () => void;
+  mockMode?: boolean;
 }
 
-export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProfileUpdate, activeShift, recentShifts = [], onOpenShiftModal }) => {
+export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProfileUpdate, activeShift, recentShifts = [], onOpenShiftModal, mockMode = false }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(user.name);
   const email = user.email || '';
@@ -27,11 +28,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProf
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (mockMode) return;
     fetchFiles();
-  }, []);
+  }, [mockMode]);
 
   const fetchFiles = async () => {
-    if (!auth?.currentUser) return;
+    if (mockMode || !auth?.currentUser) return;
     try {
       const files = await getUserFiles(auth.currentUser.uid);
       setUserFiles(files);
@@ -42,6 +44,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProf
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
+    if (mockMode) {
+      setError('File uploads are disabled in Simulator Mode (no data is saved).');
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files[0];
     
     setIsUploading(true);
@@ -60,6 +67,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProf
   };
 
   const handleFileDownload = async (fileId: string) => {
+    if (mockMode) {
+      setError('File downloads are disabled in Simulator Mode.');
+      return;
+    }
     try {
       await downloadUserFile(fileId);
     } catch (err: any) {
@@ -72,6 +83,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProf
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('Assigned name cannot be empty.');
+      return;
+    }
+
+    if (mockMode) {
+      setError(null);
+      if (onProfileUpdate) {
+        onProfileUpdate({
+          name: trimmedName,
+          displayName: trimmedName,
+          photoFileName: photoFileName.trim(),
+        });
+      }
+      setIsEditing(false);
       return;
     }
 
@@ -122,6 +146,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ user, onLogout, onProf
   };
 
   const handleDeleteAccount = async () => {
+    if (mockMode) {
+      setIsConfirmingDelete(false);
+      setError('Account deletion is disabled in Simulator Mode.');
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {

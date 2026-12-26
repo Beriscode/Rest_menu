@@ -12,6 +12,12 @@ interface SettingsHubViewProps {
   onOpenLocation: () => void;
   onOpenHelp: () => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
+  demoSimulator?: {
+    isActive: boolean;
+    onEnter: () => void;
+    onExit: () => void;
+    onReset: () => void;
+  };
 }
 
 type LocalModal = 'COMPANY' | 'PRINTER' | 'LANGUAGE' | 'PAYMENTS' | null;
@@ -44,6 +50,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   onOpenLocation,
   onOpenHelp,
   onNotify,
+  demoSimulator,
 }) => {
   const [activeModal, setActiveModal] = useState<LocalModal>(null);
   const [receiptPrefs, setReceiptPrefs] = useState(loadReceiptPrefs);
@@ -178,6 +185,23 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
       subtitle: 'Workflow guides and quick shortcuts',
       icon: 'fa-circle-question',
       onClick: onOpenHelp,
+    },
+    {
+      id: 'demo-simulator',
+      title: demoSimulator?.isActive ? 'Exit Simulator (Back to Live)' : 'Try Demo Simulator',
+      subtitle: demoSimulator?.isActive
+        ? 'Practice data active — return to your live business session'
+        : 'Test workflows safely with sample restaurant data',
+      icon: demoSimulator?.isActive ? 'fa-right-from-bracket' : 'fa-flask',
+      onClick: () => {
+        if (!demoSimulator) return;
+        if (demoSimulator.isActive) {
+          demoSimulator.onExit();
+        } else {
+          demoSimulator.onEnter();
+        }
+      },
+      visible: Boolean(demoSimulator),
     },
   ].filter((row) => row.visible !== false);
 

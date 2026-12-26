@@ -277,6 +277,10 @@ const App = () => {
   const user = mock.isMockModeActive ? mock.mockUser : authUser;
   const isAuthLoading = mock.isMockModeActive ? false : rawAuthLoading;
   const authError = mock.isMockModeActive ? null : rawAuthError;
+  const isLiveManagerOrAdmin = Boolean(
+    authUser && ['owner', 'manager', 'system_admin'].includes(String(authUser.role || '').toLowerCase())
+  );
+  const canShowDemoSimulator = mock.isMockModeActive || !authUser || isLiveManagerOrAdmin;
   
   const pendingDeepLinkRef = useRef<{ item: string | null; table: string | null; category: string | null }>(
     (() => {
@@ -504,50 +508,72 @@ const App = () => {
     }
   }, [user]);
 
-  // Dedicated sync effect for Mock Multi-Tenant Mode (zero Firestore listeners)
+  // Dedicated per-slice sync effects for Demo Simulator Mode (zero Firestore listeners)
+  // Decoupled so appending an audit log never overwrites orders, shifts, ingredients, tasks, staff, or role edits.
   useEffect(() => {
     if (!mock.isMockModeActive) return;
     setMenu(mock.records);
     setMenuError(null);
     setMenuLoading(false);
+  }, [mock.isMockModeActive, mock.records]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
     setCategories(mock.categories);
     setCategoriesError(null);
     setCategoriesLoading(false);
+  }, [mock.isMockModeActive, mock.categories]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
     setTables(mock.tables);
     setTablesError(null);
     setTablesLoading(false);
+  }, [mock.isMockModeActive, mock.tables]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
     setIngredients(mock.ingredients);
     setInventoryError(null);
     setInventoryLoading(false);
+  }, [mock.isMockModeActive, mock.ingredients]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
     setActiveOrders(mock.orders);
     setHistoricalOrders([]);
     setOrdersError(null);
     setOrdersLoading(false);
+  }, [mock.isMockModeActive, mock.orders]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
     setStaffList(mock.users);
     setStaffError(null);
     setStaffLoading(false);
-    setAuditLogs(mock.auditLogs);
-    setTasks(mock.tasks);
-    setRoleDefinitions(DEFAULT_ROLES);
-    setOrgProfile(mock.mockOrgProfile);
-    setSubscriptionRecords([]);
-  }, [
-    mock.isMockModeActive,
-    mock.records,
-    mock.categories,
-    mock.tables,
-    mock.ingredients,
-    mock.orders,
-    mock.users,
-    mock.auditLogs,
-    mock.tasks,
-    mock.mockOrgProfile,
-  ]);
+  }, [mock.isMockModeActive, mock.users]);
 
-  // Reset mock session shifts only when tenant, role, mode, or seed resets (never on audit log appends)
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
+    setAuditLogs(mock.auditLogs);
+  }, [mock.isMockModeActive, mock.auditLogs]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
+    setTasks(mock.tasks);
+  }, [mock.isMockModeActive, mock.tasks]);
+
+  useEffect(() => {
+    if (!mock.isMockModeActive) return;
+    setOrgProfile(mock.mockOrgProfile);
+  }, [mock.isMockModeActive, mock.mockOrgProfile]);
+
+  // Reset simulator-only shifts, role definitions, and subscriptions only on tenant, role, mode, or seed reset
   useEffect(() => {
     if (!mock.isMockModeActive) return;
     setShifts([]);
+    setRoleDefinitions(DEFAULT_ROLES);
+    setSubscriptionRecords([]);
   }, [mock.isMockModeActive, mock.activeTenantId, mock.activeRole, mock.resetCounter]);
 
   useEffect(() => {
@@ -1422,6 +1448,9 @@ const App = () => {
     if (prevResetCounterRef.current === mock.resetCounter) return;
     prevResetCounterRef.current = mock.resetCounter;
     setCart([]);
+    setShifts([]);
+    setHistoricalOrders([]);
+    setRequestedInventorySubTab(null);
     setSelectedTableId(null);
     setActiveReservationContext(null);
     setReservations([]);
@@ -1446,10 +1475,22 @@ const App = () => {
         if (curr === 'LANDING' || curr === 'PROFILE') return getDefaultViewForRole(mock.mockUser?.role);
         return curr;
       });
+    } else if (authUser) {
+      setActiveView(getDefaultViewForRole(authUser.role));
     } else {
+      setMenu([]);
+      setCategories([]);
+      setTables([]);
+      setIngredients([]);
+      setActiveOrders([]);
+      setStaffList([]);
+      setAuditLogs([]);
+      setTasks([]);
+      setOrgProfile(null);
+      setSubscriptionRecords([]);
       setActiveView('LANDING');
     }
-  }, [mock.resetCounter, mock.isMockModeActive, mock.mockUser]);
+  }, [mock.resetCounter, mock.isMockModeActive, mock.mockUser, authUser]);
 
   // Reset all org-scoped state cleanly when a multi-org staff user switches organizations
   const prevRealOrgIdRef = useRef<string | null>(null);
@@ -2637,7 +2678,7 @@ const App = () => {
         return;
       }
 
-      if (user.role === 'guest' && !auth?.currentUser) {
+      if (mock.isMockModeActive || (user.role === 'guest' && !auth?.currentUser)) {
         setActiveOrders(prev => prev.map(ord => ord.id === payload.order.id ? {
           ...ord,
           paymentStatus: PaymentStatus.SUBMITTED,
@@ -2877,6 +2918,21 @@ const App = () => {
         status: roundedStock <= 0 ? 'OUT_OF_STOCK' : roundedStock < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
         costPerUnit: 0
       };
+      if (mock.isMockModeActive) {
+        const localId = ing.id || `sim_ing_${Date.now()}`;
+        const localIngredient: Ingredient = {
+          id: localId,
+          name: payload.name,
+          unit: ing.unit,
+          stock: roundedStock
+        };
+        setIngredients(prev =>
+          ing.id ? prev.map(i => (i.id === ing.id ? localIngredient : i)) : [...prev, localIngredient]
+        );
+        logAction('INVENTORY_CREATED', 'InventoryItem', localId, ActionOutcome.SUCCESS, `Added ${payload.name} (simulator).`);
+        showQRToast(`Added ${payload.name} (simulator only).`, 'success');
+        return true;
+      }
       if (ing.id) {
         await firestore.inventory.set(user.organizationId, ing.id, payload, user.uid || 'SYSTEM');
       } else {
@@ -2890,7 +2946,7 @@ const App = () => {
       showQRToast(err?.message || 'Failed to create inventory item.', 'error');
       return false;
     }
-  }, [user, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleUpdateIngredient = useCallback(async (id: string, updates: Partial<Ingredient>): Promise<boolean> => {
     const canManageInventory = ['owner', 'manager', 'system_admin'].includes(user?.role || '');
@@ -2902,6 +2958,33 @@ const App = () => {
     try {
       const existingIngredient = ingredients.find(i => i.id === id);
       if (!existingIngredient) return false;
+
+      if (mock.isMockModeActive) {
+        if ((updates.name !== undefined || updates.unit !== undefined) && !canManageInventory) {
+          showQRToast('Only Owner or Manager can edit item name or unit.', 'error');
+          return false;
+        }
+        const nextStock =
+          updates.stock !== undefined
+            ? Math.round(Number(updates.stock) * 10000) / 10000
+            : existingIngredient.stock;
+        if (!Number.isFinite(nextStock) || nextStock < 0) {
+          throw new Error('Stock level must be a finite non-negative number.');
+        }
+        setIngredients(prev =>
+          prev.map(i =>
+            i.id === id
+              ? {
+                  ...i,
+                  ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+                  ...(updates.unit !== undefined ? { unit: updates.unit } : {}),
+                  ...(updates.stock !== undefined ? { stock: nextStock } : {}),
+                }
+              : i
+          )
+        );
+        return true;
+      }
 
       const docUpdates: any = {};
       let hasMetadataUpdates = false;
@@ -2957,12 +3040,18 @@ const App = () => {
       showQRToast(err?.message || 'Failed to update inventory item.', 'error');
       return false;
     }
-  }, [user, ingredients, showQRToast]);
+  }, [user, ingredients, mock.isMockModeActive, showQRToast]);
 
   const handleDeleteIngredient = useCallback(async (id: string): Promise<boolean> => {
     if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete inventory items.', 'error');
       return false;
+    }
+    if (mock.isMockModeActive) {
+      setIngredients(prev => prev.filter(i => i.id !== id));
+      logAction('INVENTORY_DELETED', 'InventoryItem', id, ActionOutcome.SUCCESS, 'Removed ingredient (simulator).');
+      showQRToast('Inventory item removed (simulator only).', 'success');
+      return true;
     }
     try {
       await firestore.inventory.softDelete(user.organizationId, id, user.uid || 'SYSTEM');
@@ -2974,7 +3063,7 @@ const App = () => {
       showQRToast(err?.message || 'Failed to delete inventory item.', 'error');
       return false;
     }
-  }, [user, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleUpdateRole = useCallback(async (newRole: RoleDefinition) => {
     if (!user?.organizationId || !user?.uid) return;
@@ -2995,6 +3084,11 @@ const App = () => {
         }
         return [...prev, newRole];
     });
+    if (mock.isMockModeActive) {
+      logAction('ROLE_DEFINITION_MODIFIED', 'RoleDefinition', String(newRole.id), ActionOutcome.SUCCESS, `Authority protocol '${newRole.name}' adjusted (simulator).`);
+      showQRToast(`Authority protocol '${newRole.name}' updated (simulator only).`, 'success');
+      return;
+    }
     try {
       await firestore.roleDefinitions.set(
         user.organizationId,
@@ -3012,7 +3106,7 @@ const App = () => {
       console.error('Failed to persist role definition:', err);
       showQRToast(err?.message || 'Failed to save authority protocol.', 'error');
     }
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, hasPermission, logAction, showQRToast]);
 
   const handleDeleteRole = useCallback(async (roleId: string) => {
     if (!user?.organizationId || !user?.uid) return;
@@ -3025,6 +3119,11 @@ const App = () => {
       return;
     }
     setRoleDefinitions(prev => prev.filter(r => r.id !== roleId));
+    if (mock.isMockModeActive) {
+      logAction('ROLE_DEFINITION_REMOVED', 'RoleDefinition', roleId, ActionOutcome.SUCCESS, 'Authority protocol removed (simulator).');
+      showQRToast('Authority protocol removed (simulator only).', 'info');
+      return;
+    }
     try {
       await firestore.roleDefinitions.softDelete(user.organizationId, roleId, user.uid);
       logAction('ROLE_DEFINITION_REMOVED', 'RoleDefinition', roleId, ActionOutcome.SUCCESS, 'Authority protocol decommissioned.');
@@ -3033,7 +3132,7 @@ const App = () => {
       console.error('Failed to delete role definition:', err);
       showQRToast(err?.message || 'Failed to delete authority protocol.', 'error');
     }
-  }, [user, hasPermission, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, hasPermission, logAction, showQRToast]);
 
   const handleAddTask = useCallback(async (taskInput: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'createdByCode'>) => {
     if (!user?.organizationId || !user?.uid) return;
@@ -3041,6 +3140,10 @@ const App = () => {
     const now = Date.now();
     const createdByCode = user.staffCode || user.name || 'SYSTEM';
     setTasks(prev => [{ ...taskInput, id: tempId, createdAt: now, updatedAt: now, createdByCode }, ...prev]);
+    if (mock.isMockModeActive) {
+      logAction('TASK_CREATED', 'Task', tempId, ActionOutcome.SUCCESS, `Created task: ${taskInput.title} (simulator)`);
+      return;
+    }
     try {
       await firestore.tasks.create(
         user.organizationId,
@@ -3060,11 +3163,15 @@ const App = () => {
       console.error('Failed to create task:', err);
       showQRToast(err?.message || 'Failed to save task.', 'error');
     }
-  }, [user, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleUpdateTask = useCallback(async (updatedTask: Task) => {
     if (!user?.organizationId || !user?.uid) return;
     setTasks(prev => prev.map(task => task.id === updatedTask.id ? { ...updatedTask, updatedAt: Date.now() } : task));
+    if (mock.isMockModeActive) {
+      logAction('TASK_UPDATED', 'Task', updatedTask.id, ActionOutcome.SUCCESS, `Updated task: ${updatedTask.title} (simulator)`);
+      return;
+    }
     try {
       await firestore.tasks.update(
         user.organizationId,
@@ -3084,11 +3191,15 @@ const App = () => {
       console.error('Failed to update task:', err);
       showQRToast(err?.message || 'Failed to update task.', 'error');
     }
-  }, [user, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleDeleteTask = useCallback(async (taskId: string) => {
     if (!user?.organizationId || !user?.uid) return;
     setTasks(prev => prev.filter(t => t.id !== taskId));
+    if (mock.isMockModeActive) {
+      logAction('TASK_DELETED', 'Task', taskId, ActionOutcome.SUCCESS, 'Task removed (simulator).');
+      return;
+    }
     try {
       await firestore.tasks.softDelete(user.organizationId, taskId, user.uid);
       logAction('TASK_DELETED', 'Task', taskId, ActionOutcome.SUCCESS, 'Task removed.');
@@ -3096,7 +3207,7 @@ const App = () => {
       console.error('Failed to delete task:', err);
       showQRToast(err?.message || 'Failed to delete task.', 'error');
     }
-  }, [user, logAction, showQRToast]);
+  }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleAddMenuItems = useCallback(async (items: Partial<MenuItem>[]): Promise<boolean> => {
     if (mock.isMockModeActive) {
@@ -3429,6 +3540,12 @@ const App = () => {
       showQRToast('Cannot modify status of your own active session.', 'error');
       return;
     }
+    if (mock.isMockModeActive) {
+      setStaffList(prev => prev.map(s => (s.id === staffId || s.uid === staffId ? { ...s, status } : s)));
+      logAction('STAFF_STATUS_UPDATED', 'User', staffId, ActionOutcome.SUCCESS, `Account status shifted to ${status} (simulator).`);
+      showQRToast(`Staff status updated to ${status.replace(/_/g, ' ')} (simulator only).`, 'success');
+      return;
+    }
 
     const performedBy = user.uid || 'SYSTEM';
     const targetRecord = staffList.find(s => s.id === staffId || s.uid === staffId);
@@ -3520,6 +3637,12 @@ const App = () => {
         return;
       }
     }
+    if (mock.isMockModeActive) {
+      setStaffList(prev => prev.map(s => (s.id === staffId || s.uid === staffId ? { ...s, role: normalizedRole } : s)));
+      logAction('STAFF_ROLE_UPDATED', 'User', staffId, ActionOutcome.SUCCESS, `Assigned role updated to ${normalizedRole} (simulator).`);
+      showQRToast(`Staff role updated to ${normalizedRole} (simulator only).`, 'success');
+      return;
+    }
 
     const performedBy = user.uid || 'SYSTEM';
     const targetRecord = staffList.find(s => s.id === staffId || s.uid === staffId);
@@ -3598,6 +3721,36 @@ const App = () => {
     }
     if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
       throw new Error('Only Owner or System Administrator can manage staff profiles.');
+    }
+    if (mock.isMockModeActive) {
+      const fullName = getStaffDisplayName({
+        firstName: values.firstName,
+        middleName: values.middleName,
+        lastName: values.lastName,
+      });
+      const simId = values.id || `sim_staff_${Date.now()}`;
+      const simRecord: UserProfile = {
+        id: simId,
+        uid: values.linkedUserId || simId,
+        organizationId: user.organizationId,
+        name: fullName,
+        displayName: fullName,
+        email: values.email.trim(),
+        phone: values.phone.trim(),
+        role: (String(values.role || 'waiter').toLowerCase() as Role),
+        status: mapEmploymentStatusToUserStatus(values.employmentStatus),
+        position: values.position.trim(),
+        department: values.department.trim(),
+        dutyStation: values.dutyStation.trim(),
+        staffCode: values.staffCode.trim(),
+        hasLoginAccount: Boolean(values.createLoginAccount || values.hasLoginAccount),
+      };
+      setStaffList(prev =>
+        values.isEdit ? prev.map(s => (s.id === simId || s.uid === simId ? { ...s, ...simRecord } : s)) : [...prev, simRecord]
+      );
+      logAction(values.isEdit ? 'STAFF_PROFILE_UPDATED' : 'STAFF_REGISTERED', 'User', simId, ActionOutcome.SUCCESS, `Saved ${fullName} (simulator).`);
+      showQRToast(`${values.isEdit ? 'Updated' : 'Added'} ${fullName} (simulator only).`, 'success');
+      return;
     }
 
     const orgId = user.organizationId;
@@ -3823,6 +3976,19 @@ const App = () => {
     if (staff.uid === user.uid || staff.id === user.uid) {
       throw new Error('You cannot archive your own active profile.');
     }
+    if (mock.isMockModeActive) {
+      const nextStatus = archived ? UserStatus.REJECTED : UserStatus.ACTIVE;
+      setStaffList(prev =>
+        prev.map(s =>
+          s.id === targetId || s.uid === targetId
+            ? { ...s, archived, status: nextStatus }
+            : s
+        )
+      );
+      logAction(archived ? 'STAFF_ARCHIVED' : 'STAFF_RESTORED', 'User', targetId, ActionOutcome.SUCCESS, `${archived ? 'Archived' : 'Restored'} ${getStaffDisplayName(staff)} (simulator).`);
+      showQRToast(`${archived ? 'Archived' : 'Restored'} ${getStaffDisplayName(staff)} (simulator only).`, 'success');
+      return;
+    }
 
     const performedBy = user.uid || 'SYSTEM';
     const nextUserStatus = archived ? UserStatus.REJECTED : UserStatus.ACTIVE;
@@ -3875,6 +4041,13 @@ const App = () => {
       customPositions: next.customPositions,
       branches: next.branches,
     };
+    if (mock.isMockModeActive) {
+      setOrgProfile((prev) =>
+        prev ? { ...prev, settings: mergedSettings, updatedAt: Date.now() } : prev
+      );
+      showQRToast('Workspace settings updated (simulator only).', 'success');
+      return;
+    }
     await firestoreUpdateDoc(firestoreDoc(firestoreDb, 'organizations', user.organizationId), {
       settings: mergedSettings,
       updatedAt: Date.now(),
@@ -4426,7 +4599,39 @@ const App = () => {
   }
 
   return (
-    <div className={`h-[100dvh] w-full flex overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
+    <div className={`h-[100dvh] w-full flex flex-col overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
+      {mock.isMockModeActive && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 bg-amber-400 text-slate-950 border-b border-amber-500/70 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 z-[150] text-xs"
+        >
+          <div className="flex items-center gap-2 min-w-0 font-bold">
+            <i className="fas fa-flask text-[11px] shrink-0" aria-hidden="true"></i>
+            <span className="truncate">
+              SIMULATOR MODE — Practice data only. Nothing is saved to a real business.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => mock.resetActiveTenantSeed()}
+              className="h-7 px-2.5 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 border border-slate-950/20 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <i className="fas fa-rotate-left mr-1 text-[10px]"></i>
+              Reset Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => mock.exitMockMode()}
+              className="h-7 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              Exit Simulator
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="flex-1 min-h-0 w-full flex overflow-hidden">
       {user && (
         <Sidebar 
           user={user} activeView={activeView} onChangeView={setActiveView} 
@@ -4808,6 +5013,16 @@ const App = () => {
                     onOpenLocation={() => setIsLocationOpen(true)}
                     onOpenHelp={() => setIsHelpOpen(true)}
                     onNotify={(message, tone) => showQRToast(message, tone === 'error' ? 'error' : 'success')}
+                    demoSimulator={
+                      canShowDemoSimulator
+                        ? {
+                            isActive: mock.isMockModeActive,
+                            onEnter: () => mock.enterMockMode(),
+                            onExit: () => mock.exitMockMode(),
+                            onReset: () => mock.resetActiveTenantSeed(),
+                          }
+                        : undefined
+                    }
                   />
                 </ProtectedRoute>
               )}
@@ -4915,6 +5130,12 @@ const App = () => {
                             console.error('[onRegisterStaff ERROR] Precondition failed: User organizationId is missing', { user });
                             throw new Error('Organization context is missing. Please sign in again.');
                         }
+                        if (mock.isMockModeActive) {
+                            const res = mock.inviteMockUser(name, email, role as Role);
+                            if (!res.ok) throw new Error(res.error || 'Unable to add simulator staff user.');
+                            showQRToast(`Added ${name} (${role}) in simulator mode.`, 'success');
+                            return;
+                        }
 
                         try {
                             if (!functions) throw new Error("Firebase Functions not initialized");
@@ -4976,6 +5197,7 @@ const App = () => {
                     activeShift={activeUserShift}
                     recentShifts={shifts}
                     onOpenShiftModal={canUseShiftControls(user.role) ? () => setIsShiftModalOpen(true) : undefined}
+                    mockMode={mock.isMockModeActive}
                   />
                 </ProtectedRoute>
               )}
@@ -5185,8 +5407,10 @@ const App = () => {
         </div>
       )}
 
-      {/* Floating Dev/Test Mode Tenant, Role & Subscription Switcher */}
-      <MockTenantSwitcher />
+      </div>
+
+      {/* Floating Demo Simulator Switcher */}
+      <MockTenantSwitcher canShowEntry={canShowDemoSimulator} />
     </div>
   );
 };

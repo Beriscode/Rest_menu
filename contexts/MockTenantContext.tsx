@@ -156,7 +156,7 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setAiHistory([]);
       setResetCounter((c) => c + 1);
       setLastSwitchNotice(
-        notice || `Switched to ${freshSeed.name} (${resolvedTier.toUpperCase()} · ${String(resolvedRole).toUpperCase()})`
+        notice || `Simulator switched to ${freshSeed.name} (${resolvedTier.toUpperCase()} · ${String(resolvedRole).toUpperCase()})`
       );
       try {
         sessionStorage.setItem(
@@ -180,10 +180,16 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const exitMockMode = useCallback(() => {
     purgeTenantBrowserStorage();
+    const freshDefault = cloneTenantSeed(MOCK_TENANT_SEEDS[0]);
+    setTenantState(freshDefault);
+    setActiveTenantId(freshDefault.tenantId);
+    setActiveTier(freshDefault.defaultTier);
+    setActiveRole(freshDefault.personas[0]?.role || 'owner');
+    setActiveBranch(freshDefault.branches[0] || '');
     setAiHistory([]);
     setIsMockModeActive(false);
     setResetCounter((c) => c + 1);
-    setLastSwitchNotice('Exited Mock Test Mode. Storage cleared.');
+    setLastSwitchNotice('Exited Simulator Mode. Practice data cleared.');
   }, []);
 
   const switchTenant = useCallback(
@@ -246,7 +252,7 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   const resetActiveTenantSeed = useCallback(() => {
-    loadTenantState(activeTenantId, activeRole, activeTier, `Reset mock seed data for ${tenantState.name}.`);
+    loadTenantState(activeTenantId, activeRole, activeTier, `Demo data reset for ${tenantState.name}.`);
   }, [activeRole, activeTenantId, activeTier, loadTenantState, tenantState.name]);
 
   const mockOrgProfile = useMemo(
@@ -311,7 +317,7 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         id: `${tenantState.tenantId}_rec_${Date.now()}`,
         categoryId: partial?.categoryId || tenantState.categories[0]?.id || 'cat_1',
         name: String(partial?.name || `${tenantState.name} Sample Item #${nextNum}`).trim(),
-        description: String(partial?.description || 'Mock tenant-scoped menu record created in Test Mode.').trim(),
+        description: String(partial?.description || 'Sample menu record created in Demo Simulator Mode.').trim(),
         price:
           partial?.price !== undefined && Number.isFinite(Number(partial.price)) && Number(partial.price) >= 0
             ? Math.round(Number(partial.price) * 100) / 100
