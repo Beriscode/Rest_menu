@@ -24,14 +24,19 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isStatusActive(statusVal) {
+      return statusVal == null || (statusVal is string && statusVal.lower() == 'active');
+    }
+
     function isUserActive() {
-      return !userDocExists() || !('status' in userDocData()) || userDocData().status in ['ACTIVE', 'active'];
+      return !userDocExists() || isStatusActive(userDocData().get('status', 'ACTIVE'));
     }
 
     function isUserAssignedToOrg(orgId) {
       return userDocExists() && isUserActive() && (
-        ('organizationId' in userDocData() && userDocData().organizationId == orgId) ||
-        ('defaultOrganizationId' in userDocData() && userDocData().defaultOrganizationId == orgId)
+        userDocData().get('organizationId', null) == orgId ||
+        userDocData().get('orgId', null) == orgId ||
+        userDocData().get('defaultOrganizationId', null) == orgId
       );
     }
 
@@ -40,7 +45,9 @@ service cloud.firestore {
     }
 
     function getClaimOrgId() {
-      return 'organizationId' in request.auth.token ? request.auth.token.organizationId : null;
+      return 'organizationId' in request.auth.token
+        ? request.auth.token.organizationId
+        : ('orgId' in request.auth.token ? request.auth.token.orgId : null);
     }
 
     function hasMfa() {
@@ -84,9 +91,9 @@ service cloud.firestore {
 
     function isActiveInOrg(orgId) {
       return staffDocExists(orgId)
-        ? (!('status' in staffDocData(orgId)) || staffDocData(orgId).status in ['ACTIVE', 'active'])
+        ? isStatusActive(staffDocData(orgId).get('status', 'ACTIVE'))
         : (membershipDocExists(orgId)
-            ? (!('status' in membershipDocData(orgId)) || membershipDocData(orgId).status in ['ACTIVE', 'active'])
+            ? isStatusActive(membershipDocData(orgId).get('status', 'ACTIVE'))
             : ((getClaimOrgId() == orgId && isUserActive()) || isUserAssignedToOrg(orgId)));
     }
 
@@ -94,16 +101,28 @@ service cloud.firestore {
       return isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isActiveInOrg(orgId));
     }
 
-    function getRole(orgId) {
-      return staffDocExists(orgId)
-        ? ('role' in staffDocData(orgId) ? staffDocData(orgId).role : null)
-        : (membershipDocExists(orgId)
-            ? ('role' in membershipDocData(orgId) ? membershipDocData(orgId).role : null)
-            : (getClaimRole() != null
-                ? getClaimRole()
-                : (userDocExists() && 'role' in userDocData() ? userDocData().role : null)));
+    function staffRole(orgId) {
+      return staffDocExists(orgId) ? staffDocData(orgId).get('role', null) : null;
     }
 
+    function membershipRole(orgId) {
+      return membershipDocExists(orgId) ? membershipDocData(orgId).get('role', null) : null;
+    }
+
+    function getRole(orgId) {
+      return staffRole(orgId) != null
+        ? staffRole(orgId)
+        : (membershipRole(orgId) != null
+            ? membershipRole(orgId)
+            : (getClaimOrgId() == orgId && getClaimRole() != null
+                ? getClaimRole()
+                : (isUserAssignedToOrg(orgId) && userDocData().get('role', null) != null
+                    ? userDocData().get('role', null)
+                    : null)));
+    }
+
+    // Excludes isSuperAdmin() so super/system admins stay strictly read-only on tenant writes;
+    // tenant read rules explicitly allow isSuperAdmin() || ... without requiring MFA.
     function hasAnyRole(orgId, roles) {
       return isOrgMember(orgId) && !isSuperAdmin() && (getRole(orgId) is string && getRole(orgId).lower() in roles);
     }
@@ -126,6 +145,8 @@ service cloud.firestore {
 
     function isAnonymousGuest() {
       return isAuthenticated() &&
+        'firebase' in request.auth.token &&
+        'sign_in_provider' in request.auth.token.firebase &&
         request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
@@ -146,7 +167,7 @@ service cloud.firestore {
     }
 
     function isOrgActive(orgId) {
-      return !orgDocExists(orgId) || !('status' in orgDocData(orgId)) || orgDocData(orgId).status in ['ACTIVE', 'active'];
+      return !orgDocExists(orgId) || isStatusActive(orgDocData(orgId).get('status', 'ACTIVE'));
     }
 
     function isValidOrgOwnerUpdate(incomingData, existingData) {
@@ -332,7 +353,7 @@ service cloud.firestore {
     match /supportAccessLogs/{logId} {
       allow get, list: if isAuthenticated() && (
         isSuperAdmin() ||
-        (resource.data.organizationId != null && isOrgOwner(resource.data.organizationId))
+        (resource.data.get('organizationId', null) != null && isOrgOwner(resource.data.get('organizationId', null)))
       );
       allow create, update, delete: if false;
     }
@@ -351,7 +372,7 @@ service cloud.firestore {
       allow update: if isAuthenticated() && isValidId(orgId) && (
         isSuperAdminMfaReady() ||
         (isOrgOwner(orgId) &&
-          (!('status' in resource.data) || resource.data.status in ['ACTIVE', 'active']) &&
+          isStatusActive(resource.data.get('status', 'ACTIVE')) &&
           isValidOrgOwnerUpdate(request.resource.data, resource.data))
       );
 
@@ -363,19 +384,19 @@ service cloud.firestore {
       match /guestSessions/{sessionId} {
         allow get: if isAuthenticated() && isValidId(orgId) && (
           isSuperAdmin() ||
-          (isAnonymousGuest() && resource.data.authUid == request.auth.uid) ||
-          (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId))
+          (isAnonymousGuest() && resource.data.get('authUid', '') == request.auth.uid) ||
+          (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null)))
         );
         allow list: if isAuthenticated() && isValidId(orgId) && (
           isSuperAdmin() ||
-          (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId))
+          (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null)))
         );
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && isOrgActive(orgId) &&
           isAnonymousGuest() &&
           request.resource.data.authUid == request.auth.uid &&
           request.resource.data.status == 'OPEN';
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
-          isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId);
+          isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null));
         allow delete: if false;
       }
 
@@ -386,7 +407,7 @@ service cloud.firestore {
       }
 
       match /ratings/{ratingId} {
-        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId)));
+        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null))));
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           (isAnonymousGuest() || isOrgMember(orgId)) &&
           request.resource.data.stars is int && request.resource.data.stars >= 1 && request.resource.data.stars <= 5;
@@ -394,12 +415,12 @@ service cloud.firestore {
       }
 
       match /complaints/{complaintId} {
-        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId)));
+        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null))));
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           (isAnonymousGuest() || isOrgMember(orgId));
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           hasAnyRole(orgId, ['owner', 'tenant_admin', 'manager', 'supervisor']) &&
-          hasBranchAccess(orgId, resource.data.branchId);
+          hasBranchAccess(orgId, resource.data.get('branchId', null));
         allow delete: if false;
       }
 
@@ -447,13 +468,13 @@ service cloud.firestore {
 
       match /inventory/{itemId} {
         allow read: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId))
+          isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null)))
         );
         allow create, delete: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && isOrgActive(orgId) && isOrgManager(orgId);
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && (
           isOrgManager(orgId) ||
           (hasAnyRole(orgId, ['supervisor', 'cashier']) &&
-            hasBranchAccess(orgId, resource.data.branchId) &&
+            hasBranchAccess(orgId, resource.data.get('branchId', null)) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentStock', 'updatedAt', 'updatedBy']))
         );
 
@@ -470,7 +491,7 @@ service cloud.firestore {
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && (
           isOrgManager(orgId) ||
           (hasAnyRole(orgId, ['supervisor', 'waiter']) &&
-            hasBranchAccess(orgId, resource.data.branchId) &&
+            hasBranchAccess(orgId, resource.data.get('branchId', null)) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'currentSessionId', 'updatedAt', 'updatedBy']))
         );
       }
@@ -492,37 +513,37 @@ service cloud.firestore {
       match /orders/{orderId} {
         allow get, list: if isAuthenticated() && isValidId(orgId) && (
           isSuperAdmin() ||
-          ((isAnonymousGuest() || isGuest(orgId)) && resource.data.customerId == request.auth.uid) ||
+          ((isAnonymousGuest() || isGuest(orgId)) && resource.data.get('customerId', '') == request.auth.uid) ||
           (isOrgStaff(orgId) &&
-            hasBranchAccess(orgId, resource.data.branchId) &&
+            hasBranchAccess(orgId, resource.data.get('branchId', null)) &&
             (!hasAnyRole(orgId, ['kitchen']) ||
               resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
-              resource.data.paymentStatus == 'PAID'))
+              resource.data.get('paymentStatus', '') == 'PAID'))
         );
 
         // Block new orders when suspended; System Admin cannot create
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           isOrgActive(orgId) && (
-            (isOrgStaff(orgId) && hasBranchAccess(orgId, request.resource.data.branchId)) ||
+            (isOrgStaff(orgId) && hasBranchAccess(orgId, request.resource.data.get('branchId', null))) ||
             ((isAnonymousGuest() || isGuest(orgId)) && isValidGuestOrderCreate(request.resource.data, orgId))
           );
 
         // Allow open orders to finish even if org is suspended; guests can only cancel before waiter confirms
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && (
           (hasAnyRole(orgId, ['owner', 'tenant_admin', 'manager', 'supervisor', 'cashier']) &&
-            hasBranchAccess(orgId, resource.data.branchId)) ||
+            hasBranchAccess(orgId, resource.data.get('branchId', null))) ||
           (hasAnyRole(orgId, ['waiter', 'kitchen']) &&
-            hasBranchAccess(orgId, resource.data.branchId) &&
-            !(resource.data.status in ['PAID', 'CLOSED', 'CANCELLED']) &&
+            hasBranchAccess(orgId, resource.data.get('branchId', null)) &&
+            !(resource.data.get('status', '') in ['PAID', 'CLOSED', 'CANCELLED']) &&
             (!hasAnyRole(orgId, ['kitchen']) ||
               resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
-              resource.data.paymentStatus == 'PAID') &&
+              resource.data.get('paymentStatus', '') == 'PAID') &&
             request.resource.data.status in ['AWAITING_APPROVAL', 'PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'SERVED'] &&
-            request.resource.data.paymentStatus == resource.data.paymentStatus &&
-            request.resource.data.grandTotal == resource.data.grandTotal) ||
+            request.resource.data.paymentStatus == resource.data.get('paymentStatus', null) &&
+            request.resource.data.grandTotal == resource.data.get('grandTotal', null)) ||
           ((isAnonymousGuest() || isGuest(orgId)) &&
-            resource.data.customerId == request.auth.uid &&
-            resource.data.status == 'AWAITING_APPROVAL' &&
+            resource.data.get('customerId', '') == request.auth.uid &&
+            resource.data.get('status', '') == 'AWAITING_APPROVAL' &&
             request.resource.data.status == 'CANCELLED')
         );
 
@@ -532,11 +553,11 @@ service cloud.firestore {
       // Chapa disabled: client writes blocked; cash/card payments recorded by cashier/manager/owner only
       match /payments/{paymentId} {
         allow read: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.branchId))
+          isSuperAdmin() || (isOrgStaff(orgId) && hasBranchAccess(orgId, resource.data.get('branchId', null)))
         );
         allow create, update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           hasAnyRole(orgId, ['owner', 'tenant_admin', 'manager', 'cashier']) &&
-          hasBranchAccess(orgId, request.resource.data.branchId) &&
+          hasBranchAccess(orgId, request.resource.data.get('branchId', null)) &&
           request.resource.data.method in ['CASH', 'CARD'];
         allow delete: if false;
       }
@@ -559,7 +580,7 @@ service cloud.firestore {
       }
 
       match /shifts/{shiftId} {
-        allow get, list: if isAuthenticated() && (isSuperAdmin() || isOrgManager(orgId) || (isOrgStaff(orgId) && resource.data.staffId == request.auth.uid));
+        allow get, list: if isAuthenticated() && (isSuperAdmin() || isOrgManager(orgId) || (isOrgStaff(orgId) && resource.data.get('staffId', '') == request.auth.uid));
         allow create, update: if isAuthenticated() && !isSuperAdmin() && isValidShiftWrite(request.resource.data, orgId) && (isOrgManager(orgId) || isOrgStaff(orgId));
         allow delete: if isAuthenticated() && !isSuperAdmin() && isOrgManager(orgId);
       }

@@ -218,7 +218,7 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
     expect(rulesSrc).toContain('isValidAuditLogCreate');
     expect(rulesSrc).toContain('isValidRoleDefinitionWrite');
     expect(rulesSrc).toContain("!(roleId in ['system_admin', 'super_admin'])");
-    expect(rulesSrc).toContain("!(resource.data.status in ['PAID', 'CLOSED', 'CANCELLED'])");
+    expect(rulesSrc).toContain("!(resource.data.get('status', '') in ['PAID', 'CLOSED', 'CANCELLED'])");
 
     expect(appSrc).not.toContain('ADMIN_DASHBOARD');
     expect(appSrc).toContain("canAccessView('MAP_OVERLAY', user)");
@@ -233,6 +233,35 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
     expect(auditIdx).toBeGreaterThan(-1);
     expect(inactiveIdx).toBeGreaterThan(auditIdx);
     expect(deleteUserIdx).toBeGreaterThan(inactiveIdx);
+  });
+
+  test('firestore.rules safely handles legacy docs without branchId, case-insensitive status, orgId alias, and getRole fallthrough', () => {
+    const rulesSrc = readFileSync(join(ROOT_DIR, 'firestore.rules'), 'utf8');
+
+    // Legacy documents missing optional branchId/paymentStatus/customerId must never trigger CEL undefined-property errors
+    expect(rulesSrc).not.toContain('resource.data.branchId');
+    expect(rulesSrc).not.toContain('request.resource.data.branchId');
+    expect(rulesSrc).toContain("resource.data.get('branchId', null)");
+    expect(rulesSrc).toContain("request.resource.data.get('branchId', null)");
+    expect(rulesSrc).toContain("resource.data.get('paymentStatus', '') == 'PAID'");
+    expect(rulesSrc).toContain("resource.data.get('customerId', '') == request.auth.uid");
+
+    // Case-insensitive status helper (fails closed on non-string values)
+    expect(rulesSrc).toContain('function isStatusActive(statusVal)');
+    expect(rulesSrc).toContain("statusVal.lower() == 'active'");
+
+    // Field alignment (organizationId vs orgId) without cross-tenant leakage
+    expect(rulesSrc).toContain("userDocData().get('organizationId', null) == orgId");
+    expect(rulesSrc).toContain("userDocData().get('orgId', null) == orgId");
+    expect(rulesSrc).toContain("getClaimOrgId() == orgId && getClaimRole() != null");
+    expect(rulesSrc).toContain("isUserAssignedToOrg(orgId) && userDocData().get('role', null) != null");
+
+    // Staff -> membership -> claim -> user fallback chain
+    expect(rulesSrc).toContain('function staffRole(orgId)');
+    expect(rulesSrc).toContain('function membershipRole(orgId)');
+    expect(rulesSrc).toContain("isSuperAdmin() || isOrgManager(orgId)");
+    expect(rulesSrc).toContain("data.paymentTiming == 'PAY_AFTER'");
+    expect(rulesSrc).toContain("request.resource.data.method in ['CASH', 'CARD']");
   });
 });
 
