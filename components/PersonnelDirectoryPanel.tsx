@@ -49,6 +49,15 @@ interface PersonnelDirectoryPanelProps {
     onInviteMockUser: (name: string, email: string, role: Role) => { ok: boolean; error?: string };
     onUpgradeToPro: () => void;
   };
+  subscriptionLimits?: {
+    planName: string;
+    activeStaff: number;
+    maxStaff: number;
+    branchesUsed: number;
+    maxBranches: number;
+    isReadOnlyExpired: boolean;
+    onUpgradePlan?: () => void;
+  };
 }
 
 export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = ({
@@ -65,6 +74,7 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
   onArchiveStaffProfile,
   onSavePersonnelSettings,
   mockUserLimit,
+  subscriptionLimits,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
@@ -300,14 +310,24 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
                 <i className="fas fa-sliders mr-1.5"></i> Departments & Positions
               </button>
             )}
-            {canManagePersonnel && (
+            {canManagePersonnel && (() => {
+              const isStaffLimitBlocked = Boolean(
+                !mockUserLimit &&
+                  subscriptionLimits &&
+                  (subscriptionLimits.isReadOnlyExpired || subscriptionLimits.activeStaff >= subscriptionLimits.maxStaff)
+              );
+              return (
               <Button
                 type="button"
-                disabled={Boolean(mockUserLimit?.isAtLimit)}
+                disabled={Boolean(mockUserLimit?.isAtLimit) || isStaffLimitBlocked}
                 title={
                   mockUserLimit?.isAtLimit
                     ? `Basic limit reached (${mockUserLimit.current}/${mockUserLimit.max} users). Upgrade to Pro.`
-                    : undefined
+                    : subscriptionLimits?.isReadOnlyExpired
+                      ? 'Subscription expired. Upgrade your plan to add new staff.'
+                      : isStaffLimitBlocked
+                        ? `Staff limit reached (${subscriptionLimits?.activeStaff}/${subscriptionLimits?.maxStaff}). Upgrade your plan.`
+                        : undefined
                 }
                 onClick={() => {
                   if (mockUserLimit) {
@@ -316,14 +336,16 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
                     setIsMockInviteOpen((v) => !v);
                     return;
                   }
+                  if (isStaffLimitBlocked) return;
                   handleOpenCreate();
                 }}
                 className="px-5 py-2.5 rounded-xl font-bold uppercase text-xs tracking-wider shadow-glow disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <i className={`fas ${mockUserLimit?.isAtLimit ? 'fa-lock' : 'fa-user-plus'} mr-2`}></i>
+                <i className={`fas ${mockUserLimit?.isAtLimit || isStaffLimitBlocked ? 'fa-lock' : 'fa-user-plus'} mr-2`}></i>
                 {mockUserLimit ? 'Invite User' : 'Register Staff'}
               </Button>
-            )}
+              );
+            })()}
           </div>
         </div>
 
@@ -334,6 +356,37 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
             message={`${mockUserLimit.tenantName} is on the Basic plan (max ${mockUserLimit.max} active users). Invite User is disabled until you upgrade to Pro.`}
             onUpgradeToPro={mockUserLimit.onUpgradeToPro}
           />
+        )}
+
+        {!mockUserLimit && subscriptionLimits && (subscriptionLimits.isReadOnlyExpired || subscriptionLimits.activeStaff >= subscriptionLimits.maxStaff) && (
+          <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <i className="fas fa-lock text-xs" aria-hidden="true"></i>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                  {subscriptionLimits.isReadOnlyExpired
+                    ? 'Workspace Read-Only — Plan Expired'
+                    : `Staff Limit Reached (${subscriptionLimits.activeStaff} / ${subscriptionLimits.maxStaff})`}
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                  {subscriptionLimits.isReadOnlyExpired
+                    ? 'New staff additions are paused until your bundle is renewed. Sales Reports and Upgrade Request remain available.'
+                    : `Your ${subscriptionLimits.planName} bundle allows up to ${subscriptionLimits.maxStaff} active staff. Upgrade your plan to add more.`}
+                </p>
+              </div>
+            </div>
+            {subscriptionLimits.onUpgradePlan && (
+              <button
+                type="button"
+                onClick={subscriptionLimits.onUpgradePlan}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-wider shrink-0 cursor-pointer"
+              >
+                Upgrade Plan
+              </button>
+            )}
+          </div>
         )}
 
         {mockUserLimit && !mockUserLimit.isAtLimit && isMockInviteOpen && (
@@ -890,6 +943,8 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
           customDepartments={customDepartments}
           customPositions={customPositions}
           branches={branchOptions}
+          maxBranches={!mockUserLimit ? subscriptionLimits?.maxBranches : undefined}
+          onUpgradePlan={subscriptionLimits?.onUpgradePlan}
           onSave={onSavePersonnelSettings}
         />
       )}

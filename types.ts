@@ -1,3 +1,5 @@
+import type { OrganizationSubscription } from './config/subscriptionPlans';
+export type { OrganizationSubscription };
 
 // =======================
 // AUTHORITATIVE ROLE MODEL & HIERARCHY
@@ -210,6 +212,7 @@ export interface OrganizationProfile {
   contactEmail?: string;
   billingProviderId?: string | null;
   trialEndsAt?: number | null;
+  subscription?: OrganizationSubscription;
   updatedAt?: number | null;
   settings?: OrganizationSettings;
 }

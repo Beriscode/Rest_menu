@@ -125,7 +125,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const userRoleDef = roleDefinitions.find(r => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
   const { isGuest } = useRole(user.role as Role);
-  const isBillingAuthorized = user.role === 'owner' || user.role === 'system_admin';
+  const isOwnerOnly = user.role === 'owner';
+  const isSystemAdminOnly = user.role === 'system_admin';
   const showExpanded = !isCollapsed || Boolean(isMobileOpen);
 
   const sections = [
@@ -162,6 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         { id: 'ADMIN_ROLES', label: t('nav.roles'), icon: 'fa-user-lock', permission: Permission.MANAGE_ROLES, proBadge: mockModeActive && mockTier === 'basic' ? 'PRO' : null },
         { id: 'ADMIN_AUDIT', label: t('nav.auditTrail'), icon: 'fa-fingerprint', permission: Permission.VIEW_AUDIT_TRAIL, proBadge: mockModeActive && mockTier === 'basic' ? 'PRO' : null },
         { id: 'ADMIN_BILLING', label: t('nav.subscription'), icon: 'fa-credit-card', permission: Permission.MANAGE_BILLING, ownerOnly: true },
+        { id: 'ADMIN_SUBSCRIBER_APPROVALS', label: 'Subscriber Approvals', icon: 'fa-badge-check', systemAdminOnly: true },
       ]
     }
   ];
@@ -232,7 +234,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <nav className="flex-1 min-h-0 px-2.5 py-3 space-y-4 overflow-y-auto no-scrollbar">
           {sections.map((section, sIdx) => {
             const visibleItems = section.items.filter((item: any) =>
-              item.alwaysShow ? true : item.ownerOnly ? isBillingAuthorized : hasPerm(item.permission)
+              item.alwaysShow
+                ? true
+                : item.ownerOnly
+                  ? isOwnerOnly
+                  : item.systemAdminOnly
+                    ? isSystemAdminOnly
+                    : hasPerm(item.permission)
             );
             if (visibleItems.length === 0) return null;
 

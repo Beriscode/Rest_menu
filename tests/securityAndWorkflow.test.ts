@@ -263,6 +263,99 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
     expect(rulesSrc).toContain("data.paymentTiming == 'PAY_AFTER'");
     expect(rulesSrc).toContain("request.resource.data.method in ['CASH', 'CARD']");
   });
+
+  test('subscriptionRequests & organizations/{orgId}.subscription enforce strict owner vs system_admin separation', () => {
+    const rulesSrc = readFileSync(join(ROOT_DIR, 'firestore.rules'), 'utf8');
+
+    // Top-level subscriptionRequests and global plans exist
+    expect(rulesSrc).toContain('match /subscriptionRequests/{reqId}');
+    expect(rulesSrc).toContain('match /plans/{planId}');
+
+    // 1. Owner verified via memberships/{orgId}_{uid} with role == 'owner' & ACTIVE status can create PENDING request for their own org
+    expect(rulesSrc).toContain('function isVerifiedMembershipOwner(orgId)');
+    expect(rulesSrc).toContain("membershipDocData(orgId).get('role', '').lower() == 'owner'");
+    expect(rulesSrc).toContain("data.status == 'PENDING'");
+    expect(rulesSrc).toContain('data.requestedBy == request.auth.uid');
+    expect(rulesSrc).toContain('isVerifiedMembershipOwner(request.resource.data.get(\'organizationId\', \'\'))');
+
+    // 2. Owner is DENIED from approving their own request or modifying organizations/{orgId}.subscription
+    const subReqBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /subscriptionRequests/{reqId}'),
+      rulesSrc.indexOf('// --- Tenant Collections ---')
+    );
+    expect(subReqBlock).toContain('allow update: if isAuthenticated() && isValidId(reqId) &&');
+    expect(subReqBlock).toContain('isSuperAdmin() &&');
+    expect(subReqBlock).toContain('isValidSubscriptionRequestReview(request.resource.data, resource.data)');
+    expect(subReqBlock).toContain('allow delete: if false;');
+    expect(rulesSrc).toContain("'plan', 'status', 'subscription', 'billingProviderId', 'createdAt', 'createdBy', 'trialEndsAt', 'id'");
+
+    // 3. Owner of Org A is DENIED from reading Org B's requests (get & list both bound to isVerifiedMembershipOwner on doc organizationId)
+    expect(subReqBlock).toContain("isVerifiedMembershipOwner(resource.data.get('organizationId', ''))");
+    const ownerReadMatches = subReqBlock.match(/isVerifiedMembershipOwner\(resource\.data\.get\('organizationId', ''\)\)/g) || [];
+    expect(ownerReadMatches.length).toBeGreaterThanOrEqual(2);
+
+    // 4. system_admin can approve request and update ONLY organizations/{orgId}.subscription, while denied from writing tenant staff or orders
+    expect(rulesSrc).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['subscription'])");
+    expect(rulesSrc).toContain('isValidSubscriptionMap(request.resource.data.subscription)');
+    const staffBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /staff/{staffId}'),
+      rulesSrc.indexOf('match /menuItems/{itemId}')
+    );
+    const ordersBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /orders/{orderId}'),
+      rulesSrc.indexOf('match /payments/{paymentId}')
+    );
+    expect(staffBlock).toContain('!isSuperAdmin()');
+    expect(ordersBlock).toContain('!isSuperAdmin()');
+  });
+
+  test('config/subscriptionPlans enforces bundle quotas, 14-day trial, 3-day grace window, expired read-only, and feature flags remain disabled', () => {
+    const flagsSrc = readFileSync(join(ROOT_DIR, 'lib', 'featureFlags.ts'), 'utf8');
+    expect(flagsSrc).toContain('export const CHAPA_ENABLED = false;');
+    expect(flagsSrc).toContain('export const MENU_DIGITALIZATION_ENABLED = false;');
+
+    const plans = require('../config/subscriptionPlans');
+    expect(plans.SUBSCRIPTION_PLANS.trial.maxBranches).toBe(1);
+    expect(plans.SUBSCRIPTION_PLANS.trial.maxStaff).toBe(5);
+    expect(plans.SUBSCRIPTION_PLANS.trial.trialDays).toBe(14);
+    expect(plans.SUBSCRIPTION_PLANS.starter.maxBranches).toBe(1);
+    expect(plans.SUBSCRIPTION_PLANS.starter.maxStaff).toBe(5);
+    expect(plans.SUBSCRIPTION_PLANS.pro_growth.maxBranches).toBe(1);
+    expect(plans.SUBSCRIPTION_PLANS.pro_growth.maxStaff).toBe(15);
+    expect(plans.SUBSCRIPTION_PLANS.pro_multi.maxBranches).toBe(3);
+    expect(plans.SUBSCRIPTION_PLANS.pro_multi.maxStaff).toBe(45);
+    expect(plans.SUBSCRIPTION_PLANS.enterprise.maxBranches).toBeGreaterThan(3);
+
+    const now = 1_700_000_000_000;
+    const trialSub = plans.buildTrialSubscription(now);
+    const duringTrial = plans.resolveEffectiveSubscription({ subscription: trialSub }, now + 5 * plans.DAY_MS);
+    expect(duringTrial.status).toBe('TRIAL');
+    expect(duringTrial.daysRemaining).toBe(9);
+    expect(duringTrial.isReadOnlyExpired).toBe(false);
+
+    // 1 day past trial end -> GRACE window
+    const inGrace = plans.resolveEffectiveSubscription({ subscription: trialSub }, now + 15 * plans.DAY_MS);
+    expect(inGrace.status).toBe('GRACE');
+    expect(inGrace.isGrace).toBe(true);
+    expect(inGrace.isReadOnlyExpired).toBe(false);
+
+    // 4 days past trial end (past 3-day grace window) -> EXPIRED read-only
+    const afterGrace = plans.resolveEffectiveSubscription({ subscription: trialSub }, now + 18 * plans.DAY_MS);
+    expect(afterGrace.status).toBe('EXPIRED');
+    expect(afterGrace.isReadOnlyExpired).toBe(true);
+
+    // Soft limits
+    expect(plans.checkResourceLimit(5, 5).isAtLimit).toBe(true);
+    expect(plans.checkResourceLimit(4, 5).isAtLimit).toBe(false);
+
+    // Approved payload
+    const approved = plans.buildApprovedSubscriptionPayload('pro_multi', 'annual', now);
+    expect(approved.planId).toBe('pro_multi');
+    expect(approved.status).toBe('ACTIVE');
+    expect(approved.maxBranches).toBe(3);
+    expect(approved.maxStaff).toBe(45);
+    expect(approved.currentPeriodEnd).toBe(now + 365 * plans.DAY_MS);
+  });
 });
 
 

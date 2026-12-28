@@ -65,7 +65,8 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   const userRoleDef = roleDefinitions.find((r) => r.id === user.role);
   const hasPerm = (p: Permission) => userRoleDef?.permissions.includes(p) || false;
   const isManager = ['owner', 'manager', 'system_admin'].includes(user.role as Role);
-  const isOwner = user.role === 'owner' || user.role === 'system_admin';
+  const isOwner = user.role === 'owner';
+  const isSystemAdmin = user.role === 'system_admin';
 
   const handleSaveReceiptPrefs = (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,6 +130,22 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
       subtitle: t('settings.paymentsSubtitle'),
       icon: 'fa-wallet',
       onClick: () => setActiveModal('PAYMENTS'),
+    },
+    {
+      id: 'subscription-bundles',
+      title: 'Subscription & Bundles',
+      subtitle: 'Current plan, usage limits, trial countdown & manual upgrade request',
+      icon: 'fa-layer-group',
+      onClick: () => onNavigate('ADMIN_BILLING'),
+      visible: isOwner,
+    },
+    {
+      id: 'subscriber-approvals',
+      title: 'Subscriber Approvals',
+      subtitle: 'Review pending manual upgrade requests & activate tenant bundles',
+      icon: 'fa-badge-check',
+      onClick: () => onNavigate('ADMIN_SUBSCRIBER_APPROVALS'),
+      visible: isSystemAdmin,
     },
     {
       id: 'tables',

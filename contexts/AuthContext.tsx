@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState, ReactNod
 import { auth, db, functions } from '../lib/firebase';
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth';
 import { httpsCallable } from 'firebase/functions';
+import { doc as firestoreDoc, getDoc as firestoreGetDoc } from 'firebase/firestore';
 import { firestore } from '../services/firestoreService';
 import {
   clearGuestPersona,
@@ -272,46 +273,72 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         console.warn('Membership query failed:', err);
       }
 
-      // Only resolve org display names when user belongs to 2+ active orgs (zero overhead for single-org users)
-      if (loadedMemberships.length >= 2) {
-        const enriched = await Promise.allSettled(
-          loadedMemberships.map(async (m) => {
-            try {
-              const orgDoc = await firestore.organizations.getById(m.organizationId);
-              const name = (orgDoc as any)?.name;
-              return {
-                ...m,
-                displayName: typeof name === 'string' && name.trim() ? name.trim() : m.organizationId,
-              };
-            } catch {
-              return { ...m, displayName: m.organizationId };
-            }
-          })
-        );
-        loadedMemberships = enriched.map((res, idx) =>
-          res.status === 'fulfilled'
-            ? res.value
-            : { ...loadedMemberships[idx], displayName: loadedMemberships[idx].organizationId }
-        );
+      // Verify which active memberships can actually read their org document (avoiding handleFirestoreError console.error spam)
+      // and prefer an accessible org over a stale/case-mismatched orgId (e.g. demo-Id vs Lumina).
+      if (loadedMemberships.length >= 1 && db) {
+        const activeDb = db;
+        const probeTargets =
+          loadedMemberships.length >= 2 ||
+          (organizationId && loadedMemberships[0].organizationId !== organizationId);
 
-        const storedOrgId = getStoredActiveOrgId();
-        const storedMatch = storedOrgId ? loadedMemberships.find((m) => m.organizationId === storedOrgId) : undefined;
-        if (storedMatch) {
-          organizationId = storedMatch.organizationId;
-          role = isGlobalSystemAdmin ? 'system_admin' : storedMatch.role;
-        } else {
-          const defaultMatch =
-            (organizationId ? loadedMemberships.find((m) => m.organizationId === organizationId) : undefined) ||
-            (defaultOrganizationId ? loadedMemberships.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
-            loadedMemberships[0];
-          organizationId = defaultMatch.organizationId;
-          if (!role) role = defaultMatch.role;
-          setStoredActiveOrgId(defaultMatch.organizationId);
+        if (probeTargets) {
+          const enriched = await Promise.all(
+            loadedMemberships.map(async (m) => {
+              try {
+                const orgSnap = await firestoreGetDoc(firestoreDoc(activeDb, 'organizations', m.organizationId));
+                const orgName = orgSnap.exists() ? (orgSnap.data() as any)?.name : undefined;
+                return {
+                  option: {
+                    ...m,
+                    displayName: typeof orgName === 'string' && orgName.trim() ? orgName.trim() : m.organizationId,
+                  },
+                  accessible: true,
+                };
+              } catch (orgErr: any) {
+                console.warn(
+                  `[Auth Context] Skipping inaccessible organization "${m.organizationId}" (expected active membership doc memberships/${m.organizationId}_${actualUserId}):`,
+                  orgErr?.code || orgErr?.message || orgErr
+                );
+                return {
+                  option: { ...m, displayName: m.organizationId },
+                  accessible: false,
+                };
+              }
+            })
+          );
+
+          const accessibleOptions = enriched.filter((e) => e.accessible).map((e) => e.option);
+          const allOptions = enriched.map((e) => e.option);
+          loadedMemberships = accessibleOptions.length > 0 ? accessibleOptions : allOptions;
+
+          if (accessibleOptions.length > 0) {
+            const storedOrgId = getStoredActiveOrgId();
+            const chosen =
+              (storedOrgId ? accessibleOptions.find((m) => m.organizationId === storedOrgId) : undefined) ||
+              (organizationId ? accessibleOptions.find((m) => m.organizationId === organizationId) : undefined) ||
+              (defaultOrganizationId ? accessibleOptions.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
+              accessibleOptions[0];
+
+            organizationId = chosen.organizationId;
+            if (!isGlobalSystemAdmin) {
+              role = chosen.role || role;
+            }
+            setStoredActiveOrgId(chosen.organizationId);
+          } else if (loadedMemberships.length >= 2) {
+            const storedOrgId = getStoredActiveOrgId();
+            const defaultMatch =
+              (storedOrgId ? loadedMemberships.find((m) => m.organizationId === storedOrgId) : undefined) ||
+              (organizationId ? loadedMemberships.find((m) => m.organizationId === organizationId) : undefined) ||
+              (defaultOrganizationId ? loadedMemberships.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
+              loadedMemberships[0];
+            organizationId = defaultMatch.organizationId;
+            if (!role) role = defaultMatch.role;
+          }
+        } else if (!role || !organizationId) {
+          const activeMembership = loadedMemberships[0];
+          organizationId = organizationId || activeMembership.organizationId;
+          if (!role) role = activeMembership.role;
         }
-      } else if (loadedMemberships.length === 1 && (!role || !organizationId)) {
-        const activeMembership = loadedMemberships[0];
-        organizationId = organizationId || activeMembership.organizationId;
-        if (!role) role = activeMembership.role;
       }
 
       availableMembershipsRef.current = loadedMemberships;
@@ -420,10 +447,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const activeMemberships = availableMembershipsRef.current;
           const storedOrgId = getStoredActiveOrgId();
           const hasSwitchedSelection =
-            activeMemberships.length >= 2 &&
-            Boolean(storedOrgId) &&
-            activeMemberships.some((m) => m.organizationId === storedOrgId) &&
-            prev.organizationId === storedOrgId;
+            activeMemberships.length >= 1 &&
+            Boolean(prev.organizationId) &&
+            activeMemberships.some((m) => m.organizationId === prev.organizationId) &&
+            (!storedOrgId || prev.organizationId === storedOrgId);
 
           if (hasSwitchedSelection) {
             return prev;

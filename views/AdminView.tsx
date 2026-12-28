@@ -42,6 +42,9 @@ import { CategoryManagerModal, CategoryFormPayload } from '../components/Categor
 import { MenuItemFormModal, MenuItemFormPayload } from '../components/MenuItemFormModal';
 import { TableFormModal, TableFormPayload } from '../components/TableFormModal';
 import { SalesReportsPanel } from '../components/SalesReportsPanel';
+import { SubscriptionBundlesPanel } from '../components/SubscriptionBundlesPanel';
+import { SubscriberApprovalsPanel } from '../components/SubscriberApprovalsPanel';
+import { EffectiveSubscriptionState, resolveEffectiveSubscription } from '../config/subscriptionPlans';
 import { InventoryReconciliationService, InventoryHealthReport, ReconciliationFinding } from '../services/inventoryReconciliationService';
 import { InventoryPostingEngine } from '../services/inventoryPostingEngine';
 import { firestore } from '../services/firestoreService';
@@ -141,6 +144,9 @@ interface AdminViewProps {
     mockMode?: AdminViewMockModeProps;
     initialInventorySubTab?: 'STOCK' | 'ACCOUNTS_PAYABLE' | null;
     onConsumeInventorySubTab?: () => void;
+    effectiveSubscription?: EffectiveSubscriptionState;
+    onNavigateToBilling?: () => void;
+    onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }
 
 const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
@@ -659,7 +665,10 @@ const AdminView: React.FC<AdminViewProps> = ({
     onBillingActivated,
     mockMode,
     initialInventorySubTab,
-    onConsumeInventorySubTab
+    onConsumeInventorySubTab,
+    effectiveSubscription: effectiveSubscriptionProp,
+    onNavigateToBilling,
+    onNotify
 }) => {
     const { t } = useTranslation();
     const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
@@ -1842,7 +1851,8 @@ const AdminView: React.FC<AdminViewProps> = ({
                       {activeSection === 'ADMIN_APPROVALS' && t('nav.approvals')}
                       {activeSection === 'ADMIN_ROLES' && t('nav.roles')}
                       {activeSection === 'ADMIN_TASKS' && t('nav.tasks')}
-                      {activeSection === 'ADMIN_BILLING' && t('nav.subscription')}
+                      {activeSection === 'ADMIN_BILLING' && 'Subscription & Bundles'}
+                      {activeSection === 'ADMIN_SUBSCRIBER_APPROVALS' && 'Subscriber Approvals'}
                       </span>
                       <span className="w-2 h-2 shrink-0 rounded-full bg-blue-700 dark:bg-amber-400"></span>
                   </h2>
@@ -2206,6 +2216,26 @@ const AdminView: React.FC<AdminViewProps> = ({
                                           }
                                         : undefined
                                 }
+                                subscriptionLimits={(() => {
+                                    if (mockMode) return undefined;
+                                    const sub = effectiveSubscriptionProp || resolveEffectiveSubscription(organizationProfile);
+                                    const activeStaff = staffDirectory.filter(
+                                        (s) => !s.archived && s.status !== 'REJECTED' && s.status !== 'SUSPENDED'
+                                    ).length;
+                                    const branchesUsed = Math.max(
+                                        1,
+                                        (organizationProfile?.settings?.branches || []).filter((b) => Boolean(b && b.trim())).length
+                                    );
+                                    return {
+                                        planName: sub.planName,
+                                        activeStaff,
+                                        maxStaff: sub.maxStaff,
+                                        branchesUsed,
+                                        maxBranches: sub.maxBranches,
+                                        isReadOnlyExpired: sub.isReadOnlyExpired,
+                                        onUpgradePlan: currentUserRole === 'owner' ? onNavigateToBilling : undefined,
+                                    };
+                                })()}
                             />
                         )}
 
@@ -6265,7 +6295,30 @@ const AdminView: React.FC<AdminViewProps> = ({
                     </div>
                 )}
 
-                {activeSection === 'ADMIN_BILLING' && canManageBilling && (
+                {activeSection === 'ADMIN_SUBSCRIBER_APPROVALS' && currentUserRole === 'system_admin' && (
+                    <SubscriberApprovalsPanel
+                        currentUserUid={userId}
+                        currentUserRole={currentUserRole}
+                        isDemoMode={Boolean(mockMode)}
+                        onNotify={onNotify}
+                    />
+                )}
+
+                {activeSection === 'ADMIN_BILLING' && currentUserRole === 'owner' && !CHAPA_ENABLED && (
+                    <SubscriptionBundlesPanel
+                        organizationId={organizationId || ''}
+                        organizationName={organizationProfile?.name}
+                        currentUserUid={userId}
+                        currentUserRole={currentUserRole}
+                        effectiveSubscription={effectiveSubscriptionProp || resolveEffectiveSubscription(organizationProfile)}
+                        activeStaffCount={staffDirectory.filter((s) => !s.archived && s.status !== 'REJECTED' && s.status !== 'SUSPENDED').length}
+                        branchesCount={Math.max(1, (organizationProfile?.settings?.branches || []).filter((b) => Boolean(b && b.trim())).length)}
+                        isDemoMode={Boolean(mockMode)}
+                        onNotify={onNotify}
+                    />
+                )}
+
+                {activeSection === 'ADMIN_BILLING' && canManageBilling && CHAPA_ENABLED && (
                     <div className="w-full space-y-4 pb-6">
                         {!serverApiEnabled && (
                             <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 flex items-start gap-3">

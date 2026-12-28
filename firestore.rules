@@ -170,6 +170,58 @@ service cloud.firestore {
       return !orgDocExists(orgId) || isStatusActive(orgDocData(orgId).get('status', 'ACTIVE'));
     }
 
+    // Strict owner check for subscription requests: verified via memberships/{orgId}_{uid}
+    function isVerifiedMembershipOwner(orgId) {
+      return isAuthenticated() && isValidId(orgId) &&
+        membershipDocExists(orgId) &&
+        membershipDocData(orgId).get('role', '') is string &&
+        membershipDocData(orgId).get('role', '').lower() == 'owner' &&
+        isStatusActive(membershipDocData(orgId).get('status', 'ACTIVE'));
+    }
+
+    function isValidSubscriptionMap(sub) {
+      return sub is map &&
+        sub.keys().hasAll(['planId', 'status', 'maxBranches', 'maxStaff', 'currentPeriodStart', 'currentPeriodEnd']) &&
+        sub.keys().hasOnly(['planId', 'status', 'maxBranches', 'maxStaff', 'trialEndsAt', 'currentPeriodStart', 'currentPeriodEnd']) &&
+        sub.planId in ['trial', 'starter', 'pro_growth', 'pro_multi', 'enterprise'] &&
+        sub.status in ['TRIAL', 'ACTIVE', 'GRACE', 'EXPIRED'] &&
+        sub.maxBranches is number && sub.maxBranches >= 1 &&
+        sub.maxStaff is number && sub.maxStaff >= 1 &&
+        sub.currentPeriodStart is number &&
+        sub.currentPeriodEnd is number &&
+        (!('trialEndsAt' in sub) || sub.trialEndsAt == null || sub.trialEndsAt is number);
+    }
+
+    function isValidSubscriptionRequestCreate(data) {
+      return data.keys().hasAll([
+               'organizationId', 'requestedPlanId', 'billingCycle',
+               'paymentMethod', 'transactionRef', 'status', 'requestedBy', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'organizationId', 'requestedPlanId', 'billingCycle',
+               'paymentMethod', 'transactionRef', 'status', 'requestedBy',
+               'createdAt', 'reviewedBy', 'reviewedAt'
+             ]) &&
+             isValidId(data.organizationId) &&
+             data.requestedPlanId in ['starter', 'pro_growth', 'pro_multi', 'enterprise'] &&
+             data.billingCycle in ['monthly', 'annual'] &&
+             data.paymentMethod in ['telebirr', 'bank_transfer', 'awash_pay'] &&
+             data.transactionRef is string && data.transactionRef.size() >= 1 && data.transactionRef.size() <= 120 &&
+             data.status == 'PENDING' &&
+             data.requestedBy == request.auth.uid &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('reviewedBy' in data) || data.reviewedBy == null) &&
+             (!('reviewedAt' in data) || data.reviewedAt == null);
+    }
+
+    function isValidSubscriptionRequestReview(incoming, existing) {
+      return existing.get('status', '') == 'PENDING' &&
+             incoming.status in ['APPROVED', 'REJECTED'] &&
+             incoming.reviewedBy == request.auth.uid &&
+             incoming.reviewedAt is number && incoming.reviewedAt > 0 &&
+             incoming.diff(existing).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt']);
+    }
+
     function isValidOrgOwnerUpdate(incomingData, existingData) {
       return (!('name' in incomingData) || (incomingData.name is string && incomingData.name.size() >= 1 && incomingData.name.size() <= 150)) &&
              (!('contactEmail' in incomingData) || (incomingData.contactEmail is string && incomingData.contactEmail.size() <= 200)) &&
@@ -177,7 +229,7 @@ service cloud.firestore {
              (!('updatedAt' in incomingData) || incomingData.updatedAt is number) &&
              (!('updatedBy' in incomingData) || (incomingData.updatedBy is string && incomingData.updatedBy.size() <= 128)) &&
              !incomingData.diff(existingData).affectedKeys().hasAny([
-               'plan', 'status', 'billingProviderId', 'createdAt', 'createdBy', 'trialEndsAt', 'id'
+               'plan', 'status', 'subscription', 'billingProviderId', 'createdAt', 'createdBy', 'trialEndsAt', 'id'
              ]) &&
              incomingData.diff(existingData).affectedKeys().hasOnly([
                'name', 'contactEmail', 'settings', 'updatedAt', 'updatedBy'
@@ -363,6 +415,32 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Global subscription bundle catalog (platform-admin managed)
+    match /plans/{planId} {
+      allow read: if isAuthenticated() && isValidId(planId);
+      allow write: if isSuperAdmin() && isValidId(planId);
+    }
+
+    // Two-step manual subscription upgrade requests (owner creates PENDING; system_admin approves/rejects)
+    match /subscriptionRequests/{reqId} {
+      allow get: if isAuthenticated() && isValidId(reqId) && (
+        isSuperAdmin() ||
+        isVerifiedMembershipOwner(resource.data.get('organizationId', ''))
+      );
+      allow list: if isAuthenticated() && (
+        isSuperAdmin() ||
+        isVerifiedMembershipOwner(resource.data.get('organizationId', ''))
+      );
+      allow create: if isAuthenticated() && isValidId(reqId) &&
+        !isSuperAdmin() &&
+        isVerifiedMembershipOwner(request.resource.data.get('organizationId', '')) &&
+        isValidSubscriptionRequestCreate(request.resource.data);
+      allow update: if isAuthenticated() && isValidId(reqId) &&
+        isSuperAdmin() &&
+        isValidSubscriptionRequestReview(request.resource.data, resource.data);
+      allow delete: if false;
+    }
+
     // --- Tenant Collections ---
 
     match /organizations/{orgId} {
@@ -371,6 +449,9 @@ service cloud.firestore {
       allow create, delete: if isSuperAdminMfaReady();
       allow update: if isAuthenticated() && isValidId(orgId) && (
         isSuperAdminMfaReady() ||
+        (isSuperAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['subscription']) &&
+          isValidSubscriptionMap(request.resource.data.subscription)) ||
         (isOrgOwner(orgId) &&
           isStatusActive(resource.data.get('status', 'ACTIVE')) &&
           isValidOrgOwnerUpdate(request.resource.data, resource.data))

@@ -44,6 +44,7 @@ import {
 } from 'firebase/firestore';
 import { db as firestoreDb } from './lib/firebase';
 import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
+import { resolveEffectiveSubscription } from './config/subscriptionPlans';
 import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from './lib/hostingCapabilities';
 import {
   CHAPA_ENABLED,
@@ -1387,6 +1388,7 @@ const App = () => {
                 contactEmail: d.contactEmail,
                 billingProviderId: d.billingProviderId || null,
                 trialEndsAt: typeof d.trialEndsAt === 'number' ? d.trialEndsAt : null,
+                subscription: d.subscription && typeof d.subscription === 'object' ? d.subscription : undefined,
                 updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : null,
                 settings: d.settings && typeof d.settings === 'object' ? d.settings : undefined,
               });
@@ -1994,12 +1996,40 @@ const App = () => {
     [orgProfile, subscriptionRecords]
   );
 
+  const effectiveSubscription = useMemo(
+    () => resolveEffectiveSubscription(orgProfile),
+    [orgProfile]
+  );
+
+  const activeStaffCountForLimits = useMemo(
+    () =>
+      staffList.filter(
+        (s) =>
+          !s.archived &&
+          s.status !== UserStatus.REJECTED &&
+          s.status !== UserStatus.SUSPENDED
+      ).length,
+    [staffList]
+  );
+
+  const branchesCountForLimits = useMemo(
+    () =>
+      Math.max(
+        1,
+        (orgProfile?.settings?.branches || []).filter((b) => Boolean(b && b.trim())).length
+      ),
+    [orgProfile?.settings?.branches]
+  );
+
   const canAccessView = useCallback((view: string, targetUser: UserProfile | null = user): boolean => {
     if (!targetUser) return false;
+    if (view === 'ADMIN_SUBSCRIBER_APPROVALS') {
+      return targetUser.role === 'system_admin';
+    }
     if (subscriptionLock.locked && targetUser.role !== 'guest') {
       const canRecoverBilling = targetUser.role === 'owner' || targetUser.role === 'system_admin';
       if (canRecoverBilling) {
-        return view === 'ADMIN_BILLING' || view === 'PROFILE';
+        return view === 'ADMIN_BILLING' || view === 'ADMIN_SUBSCRIBER_APPROVALS' || view === 'PROFILE';
       }
       return false;
     }
@@ -2012,7 +2042,7 @@ const App = () => {
     if (view === 'POS') return POS_ACCESS.includes(targetUser.role);
     if (view === 'KDS') return KDS_ACCESS.includes(targetUser.role);
     if (view === 'ADMIN_BILLING') {
-      return targetUser.role === 'owner' || targetUser.role === 'system_admin';
+      return targetUser.role === 'owner';
     }
     if (view === 'ADMIN_RESERVATIONS') {
       if (!RESERVATIONS_ACCESS.includes(targetUser.role)) return false;
@@ -2347,6 +2377,10 @@ const App = () => {
     if (!user || !user.organizationId || cart.length === 0) return;
     if (isReadOnlyAdmin) {
       showQRToast('System Administrator is read-only on tenant orders.', 'error');
+      return;
+    }
+    if (!mock.isMockModeActive && effectiveSubscription.isReadOnlyExpired) {
+      showQRToast('Subscription expired (grace window ended). Workspace is read-only for new orders — please submit an upgrade request.', 'error');
       return;
     }
     if (isSubmittingOrderRef.current) return;
@@ -3909,6 +3943,14 @@ const App = () => {
     if (!hasPermission(Permission.MANAGE_PERSONNEL) || (user.role !== 'owner' && user.role !== 'system_admin')) {
       throw new Error('Only Owner or System Administrator can manage staff profiles.');
     }
+    if (!mock.isMockModeActive && !values.isEdit) {
+      if (effectiveSubscription.isReadOnlyExpired) {
+        throw new Error('Subscription expired. Renew or upgrade your bundle under Settings -> Subscription & Bundles before adding new staff.');
+      }
+      if (activeStaffCountForLimits >= effectiveSubscription.maxStaff) {
+        throw new Error(`Staff limit reached (${activeStaffCountForLimits}/${effectiveSubscription.maxStaff}) for the ${effectiveSubscription.planName} bundle. Upgrade your plan to add more staff.`);
+      }
+    }
     if (mock.isMockModeActive) {
       const fullName = getStaffDisplayName({
         firstName: values.firstName,
@@ -4221,6 +4263,10 @@ const App = () => {
     }
     if (user.role !== 'owner' && user.role !== 'system_admin') {
       throw new Error('Only Owner or System Administrator can manage departments, positions, and branches.');
+    }
+    const nextBranchCount = next.branches.filter((b) => Boolean(b && b.trim())).length;
+    if (!mock.isMockModeActive && nextBranchCount > Math.max(branchesCountForLimits, effectiveSubscription.maxBranches)) {
+      throw new Error(`Branch limit reached (${branchesCountForLimits}/${effectiveSubscription.maxBranches}) for the ${effectiveSubscription.planName} bundle. Upgrade your plan to add more branches.`);
     }
     const mergedSettings = {
       ...(orgProfile?.settings || {}),
@@ -4933,7 +4979,8 @@ const App = () => {
               {activeView === 'ADMIN_APPROVALS' && 'Approvals'}
               {activeView === 'ADMIN_ROLES' && 'Roles'}
               {activeView === 'ADMIN_TASKS' && 'Tasks'}
-              {activeView === 'ADMIN_BILLING' && 'Subscription'}
+              {activeView === 'ADMIN_BILLING' && 'Subscription & Bundles'}
+              {activeView === 'ADMIN_SUBSCRIBER_APPROVALS' && 'Subscriber Approvals'}
             </h1>
           </div>
 
@@ -5009,6 +5056,35 @@ const App = () => {
             </button>
           </div>
         </header>
+      )}
+
+      {user && user.role !== 'guest' && !mock.isMockModeActive && (effectiveSubscription.isTrial || effectiveSubscription.isGrace || effectiveSubscription.isExpired) && (
+        <div
+          className={`shrink-0 px-3 md:px-5 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2 ${
+            effectiveSubscription.isExpired
+              ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+              : effectiveSubscription.isGrace
+                ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                : 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200'
+          }`}
+        >
+          <span className="font-semibold">
+            {effectiveSubscription.isExpired
+              ? 'Trial / subscription expired — workspace is read-only for new orders and staff. Sales Reports and Upgrade Request remain available.'
+              : effectiveSubscription.isGrace
+                ? `Grace window active: ${effectiveSubscription.graceDaysRemaining ?? 0} day${effectiveSubscription.graceDaysRemaining === 1 ? '' : 's'} remaining before read-only mode.`
+                : `Free trial active: ${effectiveSubscription.daysRemaining ?? 0} day${effectiveSubscription.daysRemaining === 1 ? '' : 's'} remaining (${effectiveSubscription.maxBranches} branch, ${effectiveSubscription.maxStaff} staff).`}
+          </span>
+          {user.role === 'owner' && activeView !== 'ADMIN_BILLING' && (
+            <button
+              type="button"
+              onClick={() => setActiveView('ADMIN_BILLING')}
+              className="px-3 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-bold uppercase tracking-wider cursor-pointer shrink-0"
+            >
+              {effectiveSubscription.isExpired ? 'Upgrade Now' : 'View Bundles'}
+            </button>
+          )}
+        </div>
       )}
 
       <main className="flex-1 min-w-0 min-h-0 overflow-y-auto flex flex-col">
@@ -5350,6 +5426,9 @@ const App = () => {
                     organizationProfile={orgProfile}
                     subscriptions={subscriptionRecords}
                     subscriptionLock={subscriptionLock}
+                    effectiveSubscription={effectiveSubscription}
+                    onNavigateToBilling={() => setActiveView('ADMIN_BILLING')}
+                    onNotify={(message, tone) => showQRToast(message, tone === 'error' ? 'error' : 'success')}
                     currentUserEmail={user.email}
                     currentUserName={user.name}
                     currentUserPhone={user.phone}

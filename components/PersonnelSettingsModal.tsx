@@ -8,6 +8,8 @@ interface PersonnelSettingsModalProps {
   customDepartments: string[];
   customPositions: string[];
   branches: string[];
+  maxBranches?: number;
+  onUpgradePlan?: () => void;
   onSave: (next: {
     customDepartments: string[];
     customPositions: string[];
@@ -23,6 +25,8 @@ export const PersonnelSettingsModal: React.FC<PersonnelSettingsModalProps> = ({
   customDepartments,
   customPositions,
   branches,
+  maxBranches,
+  onUpgradePlan,
   onSave,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('departments');
@@ -79,6 +83,10 @@ export const PersonnelSettingsModal: React.FC<PersonnelSettingsModalProps> = ({
       const exists = branchesState.some((b) => b.toLowerCase() === clean.toLowerCase());
       if (exists) {
         setError('This branch / duty station already exists.');
+        return;
+      }
+      if (typeof maxBranches === 'number' && maxBranches >= 1 && branchesState.length >= maxBranches) {
+        setError(`Branch limit reached (${branchesState.length}/${maxBranches}). Upgrade your plan to add more branches.`);
         return;
       }
       setBranchesState((prev) => [...prev, clean]);
@@ -212,8 +220,29 @@ export const PersonnelSettingsModal: React.FC<PersonnelSettingsModalProps> = ({
 
           <div className="space-y-2">
             <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {activeTab === 'branches' ? 'Configured Branches / Duty Stations' : 'Custom Entries'} ({activeCustomList.length})
+              {activeTab === 'branches'
+                ? `Configured Branches / Duty Stations (${activeCustomList.length}${typeof maxBranches === 'number' ? ` / ${maxBranches}` : ''})`
+                : `Custom Entries (${activeCustomList.length})`}
             </h4>
+            {activeTab === 'branches' && typeof maxBranches === 'number' && branchesState.length >= maxBranches && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <span className="font-semibold">
+                  Branch limit reached ({branchesState.length}/{maxBranches}).
+                </span>
+                {onUpgradePlan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onUpgradePlan();
+                    }}
+                    className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold uppercase tracking-wider cursor-pointer"
+                  >
+                    Upgrade Plan
+                  </button>
+                )}
+              </div>
+            )}
             {activeCustomList.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#13211a] border border-dashed border-slate-300 dark:border-[#334b3f] rounded-xl px-4 py-3">
                 No custom {activeTab} added yet.
