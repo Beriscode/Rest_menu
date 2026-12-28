@@ -7,6 +7,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider } from './contexts/AuthContext';
 import { MockTenantProvider } from './contexts/MockTenantContext';
 import { LanguageProvider } from './contexts/LanguageContext';
+import { DisplayScaleProvider } from './contexts/DisplayScaleContext';
 
 const initApp = () => {
   const rootElement = document.getElementById('root');
@@ -20,13 +21,15 @@ const initApp = () => {
   // that occur in specific sandbox/origin-restricted environments.
   root.render(
     <ErrorBoundary>
-      <LanguageProvider>
-        <AuthProvider>
-          <MockTenantProvider>
-            <App />
-          </MockTenantProvider>
-        </AuthProvider>
-      </LanguageProvider>
+      <DisplayScaleProvider>
+        <LanguageProvider>
+          <AuthProvider>
+            <MockTenantProvider>
+              <App />
+            </MockTenantProvider>
+          </AuthProvider>
+        </LanguageProvider>
+      </DisplayScaleProvider>
     </ErrorBoundary>
   );
 

@@ -7,6 +7,7 @@ import { ConfirmationModal } from '../components/Modals';
 import { db } from '../services/databaseService';
 import { hasPlanFeature, normalizePlan } from '../lib/planEntitlements';
 import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from '../lib/hostingCapabilities';
+import { CHAPA_ENABLED, isReadOnlySystemAdminRole } from '../lib/featureFlags';
 import { motion, AnimatePresence } from 'motion/react';
 
 const StatusBadge = ({ status }: { status: OrderStatus }) => {
@@ -125,11 +126,12 @@ const POSView: React.FC<any> = ({
   activeReservationContext, onClearReservationContext, isSubmittingOrder = false, onOpenLocation, onOpenGuestReservation
 }) => {
   const isGuestRole = user.role === 'guest';
-  const canCommitOrder = db.canWriteOrders(user.role);
-  const canSeeVoiceOrder = !isGuestRole && user.role !== 'viewer' && canCommitOrder;
+  const isReadOnlyAdmin = isReadOnlySystemAdminRole(user.role);
+  const canCommitOrder = !isReadOnlyAdmin && db.canWriteOrders(user.role);
+  const canSeeVoiceOrder = !isGuestRole && !isReadOnlyAdmin && user.role !== 'viewer' && canCommitOrder;
   const canUseVoiceOrder = canSeeVoiceOrder && hasPlanFeature(normalizePlan(organizationPlan), 'AI_VOICE_ORDER');
-  const canProcessPayments = !isGuestRole && (!hasPermission || hasPermission(Permission.PROCESS_PAYMENTS));
-  const canManageOrders = !isGuestRole && (!hasPermission || hasPermission(Permission.MANAGE_ORDERS));
+  const canProcessPayments = !isGuestRole && !isReadOnlyAdmin && (!hasPermission || hasPermission(Permission.PROCESS_PAYMENTS));
+  const canManageOrders = !isGuestRole && !isReadOnlyAdmin && (!hasPermission || hasPermission(Permission.MANAGE_ORDERS));
   
   const [guestViewMode, setGuestViewMode] = useState<'MENU' | 'BASKET' | 'ACTIVE'>('MENU');
   const [staffPanelMode, setStaffPanelMode] = useState<'BASKET' | 'APPROVALS' | 'SETTLE' | 'SERVE'>('BASKET');
@@ -401,7 +403,7 @@ const POSView: React.FC<any> = ({
                     </div>
                     <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">ETB {o.total.toFixed(2)}</span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className={`grid ${CHAPA_ENABLED ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
                     <Button
                       size="sm"
                       variant="secondary"
@@ -418,14 +420,16 @@ const POSView: React.FC<any> = ({
                     >
                       Card
                     </Button>
-                    <Button
-                      size="sm"
-                      className="bg-emerald-700 hover:bg-emerald-600"
-                      disabled={!canProcessPayments || busyOrderId === o.id}
-                      onClick={() => onGuestSubmitPayment?.(o)}
-                    >
-                      Chapa
-                    </Button>
+                    {CHAPA_ENABLED && (
+                      <Button
+                        size="sm"
+                        className="bg-emerald-700 hover:bg-emerald-600"
+                        disabled={!canProcessPayments || busyOrderId === o.id}
+                        onClick={() => onGuestSubmitPayment?.(o)}
+                      >
+                        Chapa
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -458,10 +462,10 @@ const POSView: React.FC<any> = ({
               <Button
                 size="sm"
                 className="w-full"
-                disabled={busyOrderId === o.id}
+                disabled={isReadOnlyAdmin || busyOrderId === o.id}
                 onClick={() => void runOrderAction(o.id, () => onServeOrder?.(o))}
               >
-                Mark Served
+                {isReadOnlyAdmin ? 'Read-Only' : 'Mark Served'}
               </Button>
             </div>
           ))
@@ -582,14 +586,20 @@ const POSView: React.FC<any> = ({
             </button>
           )}
         </div>
-        <Button 
-          size="md"
-          className={`w-full h-10 ${!canCommitOrder ? 'opacity-50 grayscale' : ''}`} 
-          disabled={cart.length === 0 || !canCommitOrder || isSubmittingOrder} 
-          onClick={() => { if (isSubmittingOrder) return; submitOrder(); if (isGuestRole) setGuestViewMode('ACTIVE'); }}
-        >
-          {isSubmittingOrder ? 'Sending...' : isGuestRole ? 'Place Order' : activeReservationContext ? 'Send Reservation Order' : 'Send Order'}
-        </Button>
+        {isReadOnlyAdmin ? (
+          <div className="w-full py-2 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 text-center">
+            Read-only support mode — order creation disabled
+          </div>
+        ) : (
+          <Button 
+            size="md"
+            className={`w-full h-10 ${!canCommitOrder ? 'opacity-50 grayscale' : ''}`} 
+            disabled={cart.length === 0 || !canCommitOrder || isSubmittingOrder} 
+            onClick={() => { if (isSubmittingOrder) return; submitOrder(); if (isGuestRole) setGuestViewMode('ACTIVE'); }}
+          >
+            {isSubmittingOrder ? 'Sending...' : isGuestRole ? 'Place Order (Pay After)' : activeReservationContext ? 'Send Reservation Order' : 'Send Order'}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -898,16 +908,22 @@ const POSView: React.FC<any> = ({
                   </div>
                   {order.paymentStatus === PaymentStatus.SUBMITTED ? (
                     <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700 text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                      Chapa submitted · Awaiting cashier {order.txRef ? `(${order.txRef})` : ''}
+                      Payment submitted · Awaiting cashier {order.txRef ? `(${order.txRef})` : ''}
                     </div>
                   ) : order.paymentStatus !== PaymentStatus.PAID && order.status !== OrderStatus.CANCELLED && (
-                    <Button
-                      size="sm"
-                      className="w-full bg-emerald-700 hover:bg-emerald-600"
-                      onClick={() => onGuestSubmitPayment?.(order)}
-                    >
-                      Pay via Chapa (ETB {order.total.toFixed(2)})
-                    </Button>
+                    CHAPA_ENABLED ? (
+                      <Button
+                        size="sm"
+                        className="w-full bg-emerald-700 hover:bg-emerald-600"
+                        onClick={() => onGuestSubmitPayment?.(order)}
+                      >
+                        Pay via Chapa (ETB {order.total.toFixed(2)})
+                      </Button>
+                    ) : (
+                      <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-xs font-medium text-amber-900 dark:text-amber-200">
+                        Pay after your meal — Cash or Card at the cashier counter.
+                      </div>
+                    )
                   )}
                 </div>
               ))}
@@ -1013,16 +1029,22 @@ const POSView: React.FC<any> = ({
                     </div>
                     {o.paymentStatus === PaymentStatus.SUBMITTED ? (
                       <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700 text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                        Chapa submitted · Awaiting cashier release
+                        Payment submitted · Awaiting cashier release
                       </div>
                     ) : o.paymentStatus !== PaymentStatus.PAID && o.status !== OrderStatus.CANCELLED && (
-                      <Button
-                        size="sm"
-                        className="w-full bg-emerald-700 hover:bg-emerald-600"
-                        onClick={() => onGuestSubmitPayment?.(o)}
-                      >
-                        Pay via Chapa (ETB {o.total.toFixed(2)})
-                      </Button>
+                      CHAPA_ENABLED ? (
+                        <Button
+                          size="sm"
+                          className="w-full bg-emerald-700 hover:bg-emerald-600"
+                          onClick={() => onGuestSubmitPayment?.(o)}
+                        >
+                          Pay via Chapa (ETB {o.total.toFixed(2)})
+                        </Button>
+                      ) : (
+                        <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-xs font-medium text-amber-900 dark:text-amber-200">
+                          Pay after your meal — Cash or Card at the cashier counter.
+                        </div>
+                      )
                     )}
                   </div>
                 ))}

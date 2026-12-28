@@ -14,6 +14,7 @@ import {
     isServerApiUnavailableError,
     SERVER_API_UNAVAILABLE_MESSAGE
 } from '../lib/hostingCapabilities';
+import { CHAPA_ENABLED, MENU_DIGITALIZATION_ENABLED, isReadOnlySystemAdminRole } from '../lib/featureFlags';
 import {
     getSubscriptionPlans,
     getSubscriptionStatus,
@@ -252,6 +253,10 @@ const MenuDigitizationModal = ({
     const serverApiEnabled = isServerApiEnabled();
 
     const processImage = async () => {
+        if (!MENU_DIGITALIZATION_ENABLED) {
+            setError('Menu digitization is coming soon. Please view menu items in read-only mode or add items manually.');
+            return;
+        }
         if (!serverApiEnabled) {
             setError(`AI Menu Digitization is ${SERVER_API_UNAVAILABLE_MESSAGE.toLowerCase()}`);
             return;
@@ -351,7 +356,13 @@ const MenuDigitizationModal = ({
                     )}
 
                     <div className="lg:w-2/5 border-b lg:border-b-0 lg:border-r border-slate-100 p-4 sm:p-6 flex flex-col gap-4 bg-slate-50/30 overflow-y-auto">
-                        {!serverApiEnabled && (
+                        {!MENU_DIGITALIZATION_ENABLED && (
+                            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-start gap-2.5">
+                                <i className="fas fa-clock mt-0.5 shrink-0"></i>
+                                <span>Coming soon — AI and bulk menu digitization uploads are temporarily disabled. Guest and staff menu viewing remains active.</span>
+                            </div>
+                        )}
+                        {MENU_DIGITALIZATION_ENABLED && !serverApiEnabled && (
                             <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-start gap-2.5">
                                 <i className="fas fa-circle-info mt-0.5 shrink-0"></i>
                                 <span>AI menu extraction is {SERVER_API_UNAVAILABLE_MESSAGE.toLowerCase()}</span>
@@ -398,6 +409,16 @@ const MenuDigitizationModal = ({
                                             </div>
                                         )}
                                     </>
+                                ) : !MENU_DIGITALIZATION_ENABLED ? (
+                                    <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
+                                        <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center text-2xl">
+                                            <i className="fas fa-wand-magic-sparkles" aria-hidden="true"></i>
+                                        </div>
+                                        <p className="text-sm font-bold text-slate-900">Coming Soon</p>
+                                        <p className="text-xs text-slate-600 leading-relaxed max-w-[220px]">
+                                            AI/bulk menu digitization uploads are disabled right now. Menu viewing stays read-only for guests and staff.
+                                        </p>
+                                    </div>
                                 ) : (
                                     <div className="h-full flex flex-col items-center justify-center gap-6 p-8">
                                         <label className="w-full flex flex-col items-center justify-center py-10 border-4 border-dashed border-slate-300 rounded-[2rem] cursor-pointer hover:bg-white hover:border-brand-500/50 transition-all group/upload">
@@ -420,7 +441,7 @@ const MenuDigitizationModal = ({
                             </div>
                         </div>
 
-                        {preview && digitizedItems.length === 0 && !isProcessing && (
+                        {preview && digitizedItems.length === 0 && !isProcessing && MENU_DIGITALIZATION_ENABLED && (
                             <Button 
                                 onClick={processImage} 
                                 disabled={!serverApiEnabled}
@@ -1455,18 +1476,19 @@ const AdminView: React.FC<AdminViewProps> = ({
         ]);
     };
 
-    const canManageInventory = ['system_admin', 'owner', 'manager'].includes(currentUserRole || '');
-    const canAdjustInventoryStock = canManageInventory || ['supervisor', 'cashier'].includes(currentUserRole || '');
+    const isReadOnlyAdmin = isReadOnlySystemAdminRole(currentUserRole);
+    const canManageInventory = !isReadOnlyAdmin && ['owner', 'manager'].includes(currentUserRole || '');
+    const canAdjustInventoryStock = !isReadOnlyAdmin && (canManageInventory || ['supervisor', 'cashier'].includes(currentUserRole || ''));
 
-    const canManageRoles = db.canManageRoles(currentUserRole || 'guest');
-    const canManagePersonnel = currentUserRole === 'owner' || currentUserRole === 'system_admin';
+    const canManageRoles = !isReadOnlyAdmin && db.canManageRoles(currentUserRole || 'guest');
+    const canManagePersonnel = !isReadOnlyAdmin && currentUserRole === 'owner';
     const canManageBilling = currentUserRole === 'owner' || currentUserRole === 'system_admin';
     const canViewAuditTrail = currentUserRole === 'owner' || currentUserRole === 'manager' || currentUserRole === 'system_admin';
-    const canManageMenu = db.canManageMenu(currentUserRole || 'guest');
-    const canManageFloor = ['system_admin', 'owner', 'manager'].includes(currentUserRole || '');
+    const canManageMenu = !isReadOnlyAdmin && db.canManageMenu(currentUserRole || 'guest');
+    const canManageFloor = !isReadOnlyAdmin && ['owner', 'manager'].includes(currentUserRole || '');
     const activeOrgPlan = normalizePlan(billingStatus?.organization?.plan || organizationProfile?.plan);
     const activeOrgStatus = (billingStatus?.organization?.status || organizationProfile?.status || 'ACTIVE') as OrganizationStatus;
-    const canUseAiDigitizer = hasPlanFeature(activeOrgPlan, 'AI_MENU_DIGITIZER');
+    const canUseAiDigitizer = MENU_DIGITALIZATION_ENABLED && !isReadOnlyAdmin && hasPlanFeature(activeOrgPlan, 'AI_MENU_DIGITIZER');
 
     const serverApiEnabled = isServerApiEnabled();
 
@@ -1895,17 +1917,21 @@ const AdminView: React.FC<AdminViewProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => {
+                                        if (!MENU_DIGITALIZATION_ENABLED) {
+                                            setIsDigitizationModalOpen(true);
+                                            return;
+                                        }
                                         if (!canUseAiDigitizer) {
                                             setBillingError('AI Menu Digitizer requires Operations Pro or Enterprise Sovereign plan.');
                                             return;
                                         }
                                         setIsDigitizationModalOpen(true);
                                     }}
-                                    className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${canUseAiDigitizer ? 'bg-indigo-700 border-indigo-700 hover:bg-indigo-800 text-white' : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}`}
-                                    title={canUseAiDigitizer ? 'AI Menu Digitizer' : 'Requires PRO or ENTERPRISE plan'}
+                                    className={`min-h-[40px] sm:min-h-[36px] px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${canUseAiDigitizer ? 'bg-indigo-700 border-indigo-700 hover:bg-indigo-800 text-white' : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+                                    title={!MENU_DIGITALIZATION_ENABLED ? 'Menu digitization — Coming soon' : canUseAiDigitizer ? 'AI Menu Digitizer' : 'Requires PRO or ENTERPRISE plan'}
                                 >
                                     <i className="fas fa-wand-magic-sparkles text-xs"></i>
-                                    {canUseAiDigitizer ? 'AI Scan' : 'AI Scan (Pro)'}
+                                    {!MENU_DIGITALIZATION_ENABLED ? 'AI Scan (Coming soon)' : canUseAiDigitizer ? 'AI Scan' : 'AI Scan (Pro)'}
                                 </button>
                             )}
                             <button 
@@ -2144,10 +2170,10 @@ const AdminView: React.FC<AdminViewProps> = ({
                         loading={reservationsLoading}
                         error={reservationsError}
                         currentUserRole={currentUserRole}
-                        onSaveReservation={onSaveReservation}
-                        onTransitionStatus={onTransitionReservationStatus}
-                        onDeleteReservation={onDeleteReservation}
-                        onPlaceOrder={onPlaceOrderFromReservation}
+                        onSaveReservation={isReadOnlyAdmin ? undefined : onSaveReservation}
+                        onTransitionStatus={isReadOnlyAdmin ? undefined : onTransitionReservationStatus}
+                        onDeleteReservation={isReadOnlyAdmin ? undefined : onDeleteReservation}
+                        onPlaceOrder={isReadOnlyAdmin ? undefined : onPlaceOrderFromReservation}
                     />
                 )}
 
@@ -2535,14 +2561,16 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                 <div className={`px-3 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest ${priorityColors[task.priority]}`}>
                                                     {task.priority} Priority
                                                 </div>
-                                                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                    <button onClick={() => { setEditingTask(task); setIsTaskModalOpen(true); }} className="w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-400 hover:text-brand-600 flex items-center justify-center transition-colors">
-                                                        <i className="fas fa-pen text-[10px]"></i>
-                                                    </button>
-                                                    <button onClick={() => onDeleteTask?.(task.id)} className="w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center transition-colors">
-                                                        <i className="fas fa-trash text-[10px]"></i>
-                                                    </button>
-                                                </div>
+                                                {!isReadOnlyAdmin && (
+                                                    <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                        <button onClick={() => { setEditingTask(task); setIsTaskModalOpen(true); }} className="w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-400 hover:text-brand-600 flex items-center justify-center transition-colors">
+                                                            <i className="fas fa-pen text-[10px]"></i>
+                                                        </button>
+                                                        <button onClick={() => onDeleteTask?.(task.id)} className="w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center transition-colors">
+                                                            <i className="fas fa-trash text-[10px]"></i>
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </div>
                                             <div className="flex-1 mb-8">
                                                 <h4 className="font-black text-xl text-slate-900 dark:text-white uppercase tracking-tighter leading-none mb-3">{task.title}</h4>
@@ -6471,8 +6499,8 @@ const AdminView: React.FC<AdminViewProps> = ({
                                         </div>
                                         <button
                                             type="button"
-                                            disabled={!serverApiEnabled || isProcessingBilling}
-                                            title={serverApiEnabled ? undefined : SERVER_API_UNAVAILABLE_MESSAGE}
+                                            disabled={!CHAPA_ENABLED || isReadOnlyAdmin || !serverApiEnabled || isProcessingBilling}
+                                            title={!CHAPA_ENABLED ? 'Online billing checkout is coming soon' : isReadOnlyAdmin ? 'System Administrator is read-only' : serverApiEnabled ? undefined : SERVER_API_UNAVAILABLE_MESSAGE}
                                             onClick={() => void handleStartPlanCheckout(plan.id)}
                                             className={`w-full h-12 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                                 isCurrent
@@ -6482,7 +6510,7 @@ const AdminView: React.FC<AdminViewProps> = ({
                                                     : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white'
                                             }`}
                                         >
-                                            {!serverApiEnabled ? 'Requires Backend API' : isCurrent ? 'Renew Current Plan' : `Switch to ${plan.id}`}
+                                            {!CHAPA_ENABLED ? 'Coming Soon' : isReadOnlyAdmin ? 'Read-Only' : !serverApiEnabled ? 'Requires Backend API' : isCurrent ? 'Renew Current Plan' : `Switch to ${plan.id}`}
                                         </button>
                                     </div>
                                 );

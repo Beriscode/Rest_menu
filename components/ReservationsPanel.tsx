@@ -109,8 +109,9 @@ export const ReservationsPanel: React.FC<ReservationsPanelProps> = ({
   const [busyResId, setBusyResId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Reservation | null>(null);
 
-  const canDelete = currentUserRole === 'owner' || currentUserRole === 'manager' || currentUserRole === 'system_admin';
-  const canPlaceOrder = ['owner', 'manager', 'supervisor', 'waiter', 'cashier', 'system_admin'].includes(
+  const isReadOnlyAdmin = String(currentUserRole || '').toLowerCase() === 'system_admin' || String(currentUserRole || '').toLowerCase() === 'super_admin';
+  const canDelete = !isReadOnlyAdmin && (currentUserRole === 'owner' || currentUserRole === 'manager');
+  const canPlaceOrder = !isReadOnlyAdmin && ['owner', 'manager', 'supervisor', 'waiter', 'cashier'].includes(
     String(currentUserRole || '')
   );
 

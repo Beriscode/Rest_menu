@@ -338,6 +338,17 @@ export interface Order {
   createdBy: Role;
   guestAvatar?: string;
   guestColor?: string;
+  branchId?: string;
+  paymentTiming?: 'PAY_NOW' | 'PAY_AFTER';
+  idempotencyKey?: string;
+  sessionId?: string;
+  statusHistory?: Array<{
+    status: OrderStatus | string;
+    at: number;
+    by: string;
+    role?: string;
+    note?: string;
+  }>;
   inventoryPostingStatus?: string;
   grandTotal?: number;
 }

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateStaffRole = exports.updateStaffStatus = exports.bootstrapAdmin = exports.createStaffUser = void 0;
+exports.logSupportAccess = exports.updateStaffRole = exports.updateStaffStatus = exports.bootstrapAdmin = exports.createStaffUser = void 0;
 const https_1 = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 admin.initializeApp();
@@ -20,6 +20,9 @@ exports.createStaffUser = (0, https_1.onCall)(async (request) => {
     // 1. Verify Caller Auth & Role (Only ACTIVE MANAGER, OWNER, SYSTEM_ADMIN)
     if (!auth) {
         throw new https_1.HttpsError('unauthenticated', 'User must be authenticated to create staff.');
+    }
+    if (auth.token?.firebase?.sign_in_provider === 'anonymous') {
+        throw new https_1.HttpsError('permission-denied', 'Anonymous accounts cannot create staff.');
     }
     const rawName = data?.name;
     const rawEmail = data?.email;
@@ -286,36 +289,64 @@ exports.bootstrapAdmin = (0, https_1.onCall)(async (request) => {
     if (!email) {
         throw new https_1.HttpsError('failed-precondition', 'Authenticated account must have a verified email address.');
     }
+    if (authUser.emailVerified !== true) {
+        throw new https_1.HttpsError('failed-precondition', 'Email address must be verified before initializing the System Administrator.');
+    }
+    const allowedEmailsRaw = (process.env.BOOTSTRAP_ADMIN_EMAILS || '').trim();
+    if (allowedEmailsRaw) {
+        const allowedEmails = new Set(allowedEmailsRaw
+            .split(',')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean));
+        if (allowedEmails.size > 0 && !allowedEmails.has(email)) {
+            throw new https_1.HttpsError('permission-denied', 'This email address is not authorized to initialize the System Administrator.');
+        }
+    }
     const displayName = (typeof data?.displayName === 'string' && data.displayName.trim())
         ? data.displayName.trim().slice(0, 120)
         : (authUser.displayName || email.split('@')[0] || 'System Admin');
     const db = admin.firestore();
-    // Check one-time bootstrap guard outside & inside transaction
-    const existingGlobalAdmins = await db
-        .collection('users')
-        .where('globalRole', '==', 'system_admin')
-        .limit(1)
-        .get();
-    const existingRoleAdmins = await db
-        .collection('users')
-        .where('role', '==', 'system_admin')
-        .limit(1)
-        .get();
-    const existingAdminDoc = existingGlobalAdmins.docs[0] || existingRoleAdmins.docs[0];
-    if (existingAdminDoc && existingAdminDoc.id !== callerId) {
-        throw new https_1.HttpsError('failed-precondition', 'System Administrator has already been initialized. Please contact your administrator for staff onboarding.');
-    }
     const nowMs = Date.now();
     const shortCode = callerId.slice(0, 6).toUpperCase();
     const nameParts = displayName.split(/\s+/);
     const membershipId = `${organizationId}_${callerId}`;
+    const bootstrapLockRef = db.doc('systemBootstrap/admin');
+    const globalAdminQuery = db
+        .collection('users')
+        .where('globalRole', '==', 'system_admin')
+        .limit(1);
+    const roleAdminQuery = db
+        .collection('users')
+        .where('role', '==', 'system_admin')
+        .limit(1);
     await db.runTransaction(async (tx) => {
+        const bootstrapLockSnap = await tx.get(bootstrapLockRef);
+        if (bootstrapLockSnap.exists && bootstrapLockSnap.data()?.adminUid !== callerId) {
+            throw new https_1.HttpsError('failed-precondition', 'System Administrator has already been initialized. Please contact your administrator for staff onboarding.');
+        }
+        const [existingGlobalAdmins, existingRoleAdmins] = await Promise.all([
+            tx.get(globalAdminQuery),
+            tx.get(roleAdminQuery),
+        ]);
+        const existingAdminDoc = existingGlobalAdmins.docs[0] || existingRoleAdmins.docs[0];
+        if (existingAdminDoc && existingAdminDoc.id !== callerId) {
+            throw new https_1.HttpsError('failed-precondition', 'System Administrator has already been initialized. Please contact your administrator for staff onboarding.');
+        }
         const orgRef = db.doc(`organizations/${organizationId}`);
         const orgSnap = await tx.get(orgRef);
         const userRef = db.doc(`users/${callerId}`);
         const staffRef = db.doc(`organizations/${organizationId}/staff/${callerId}`);
         const membershipRef = db.doc(`memberships/${membershipId}`);
         const auditRef = db.collection(`organizations/${organizationId}/auditLogs`).doc();
+        if (!bootstrapLockSnap.exists) {
+            tx.set(bootstrapLockRef, {
+                initialized: true,
+                adminUid: callerId,
+                email,
+                organizationId,
+                initializedAt: nowMs,
+            });
+        }
         if (!orgSnap.exists) {
             tx.set(orgRef, {
                 id: organizationId,
@@ -600,5 +631,71 @@ exports.updateStaffRole = (0, https_1.onCall)(async (request) => {
         }
         throw new https_1.HttpsError('internal', error?.message || 'Failed to update staff role.');
     }
+});
+/**
+ * Append-only audit log for system_admin read-only tenant support access.
+ * Writes to top-level `supportAccessLogs` and tenant `organizations/{orgId}/auditLogs`.
+ */
+exports.logSupportAccess = (0, https_1.onCall)({ region: 'us-central1' }, async (request) => {
+    const auth = request.auth;
+    if (!auth?.uid) {
+        throw new https_1.HttpsError('unauthenticated', 'Authentication is required.');
+    }
+    const organizationId = String(request.data?.organizationId || '').trim();
+    const reason = String(request.data?.reason || '').trim();
+    const ticketRef = String(request.data?.ticketRef || '').trim().slice(0, 64);
+    if (!organizationId || !/^[a-zA-Z0-9_-]{2,128}$/.test(organizationId)) {
+        throw new https_1.HttpsError('invalid-argument', 'Valid organizationId is required.');
+    }
+    if (reason.length < 10 || reason.length > 400) {
+        throw new https_1.HttpsError('invalid-argument', 'Support reason must be between 10 and 400 characters.');
+    }
+    const db = admin.firestore();
+    const userSnap = await db.doc(`users/${auth.uid}`).get();
+    const userData = userSnap.data() || {};
+    const tokenRole = String(auth.token?.role || '').toLowerCase();
+    const globalRole = String(userData.globalRole || userData.role || '').toLowerCase();
+    const isSystemAdmin = tokenRole === 'system_admin' ||
+        globalRole === 'system_admin' ||
+        auth.token?.system_admin === true;
+    if (!isSystemAdmin) {
+        throw new https_1.HttpsError('permission-denied', 'Only system_admin accounts can log support access sessions.');
+    }
+    const nowMs = Date.now();
+    const supportLogRef = db.collection('supportAccessLogs').doc();
+    const auditRef = db.collection(`organizations/${organizationId}/auditLogs`).doc();
+    const batch = db.batch();
+    batch.set(supportLogRef, {
+        id: supportLogRef.id,
+        organizationId,
+        actorUid: auth.uid,
+        actorEmail: auth.token?.email || userData.email || '',
+        actorRole: 'system_admin',
+        reason,
+        ...(ticketRef ? { ticketRef } : {}),
+        createdAt: nowMs,
+        source: 'CALLABLE',
+    });
+    batch.set(auditRef, {
+        id: auditRef.id,
+        organizationId,
+        timestamp: nowMs,
+        userRole: 'system_admin',
+        userIdentifier: auth.token?.email || auth.uid,
+        action: 'SUPPORT_ACCESS_READ_ONLY',
+        targetEntityType: 'Organization',
+        targetEntityId: organizationId,
+        outcome: 'SUCCESS',
+        notes: `${reason}${ticketRef ? ` [Ref: ${ticketRef}]` : ''}`,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: auth.uid,
+    });
+    await batch.commit();
+    return {
+        success: true,
+        logId: supportLogRef.id,
+        createdAt: nowMs,
+    };
 });
 //# sourceMappingURL=index.js.map

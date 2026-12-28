@@ -39,11 +39,29 @@ import {
   doc as firestoreDoc,
   onSnapshot as firestoreOnSnapshot,
   updateDoc as firestoreUpdateDoc,
-  increment as firestoreIncrement
+  increment as firestoreIncrement,
+  arrayUnion as firestoreArrayUnion
 } from 'firebase/firestore';
 import { db as firestoreDb } from './lib/firebase';
 import { isOrganizationSuspended, normalizePlan } from './lib/planEntitlements';
 import { isServerApiEnabled, SERVER_API_UNAVAILABLE_MESSAGE } from './lib/hostingCapabilities';
+import {
+  CHAPA_ENABLED,
+  DEFAULT_BRANCH_ID,
+  resolveActiveBranchId,
+  matchesActiveBranch,
+  isPayNowUnpaidOrder,
+  isReadOnlySystemAdminRole,
+  generateIdempotencyKey
+} from './lib/featureFlags';
+import { ensureOpenGuestSession, clearGuestSession } from './services/guestSessionService';
+import { DisplayScaleControl } from './contexts/DisplayScaleContext';
+import {
+  SupportAccessModal,
+  getStoredSupportSession,
+  clearStoredSupportSession,
+  type ActiveSupportSession
+} from './components/SupportAccessModal';
 import { verifyChapaPayment, verifySubscriptionPayment } from './services/paymentService';
 import { 
   INITIAL_CATEGORIES, 
@@ -283,6 +301,45 @@ const App = () => {
     authUser && ['owner', 'manager', 'system_admin'].includes(String(authUser.role || '').toLowerCase())
   );
   const canShowDemoSimulator = mock.isMockModeActive || !authUser || isLiveManagerOrAdmin;
+  const isReadOnlyAdmin = !mock.isMockModeActive && isReadOnlySystemAdminRole(user?.role);
+  const activeBranchId = resolveActiveBranchId(
+    user?.branchId,
+    mock.isMockModeActive ? mock.activeBranch : null,
+    undefined
+  );
+  const [activeGuestSessionId, setActiveGuestSessionId] = useState<string | null>(null);
+  const [supportSession, setSupportSession] = useState<ActiveSupportSession | null>(null);
+  const orderIdempotencyKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isReadOnlyAdmin || !user?.organizationId) {
+      setSupportSession(null);
+      return;
+    }
+    setSupportSession(getStoredSupportSession(user.organizationId));
+  }, [isReadOnlyAdmin, user?.organizationId]);
+
+  useEffect(() => {
+    if (mock.isMockModeActive || !user || user.role !== 'guest' || !user.organizationId || !user.uid) {
+      setActiveGuestSessionId(null);
+      return;
+    }
+    let cancelled = false;
+    void ensureOpenGuestSession({
+      organizationId: user.organizationId,
+      branchId: activeBranchId,
+      tableId: pendingDeepLinkRef.current.table || undefined,
+      guestUid: user.uid,
+      guestName: user.name,
+    }).then((meta) => {
+      if (!cancelled) {
+        setActiveGuestSessionId(meta.sessionId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mock.isMockModeActive, user?.role, user?.organizationId, user?.uid, user?.name, activeBranchId]);
   
   const pendingDeepLinkRef = useRef<{ item: string | null; table: string | null; category: string | null }>(
     (() => {
@@ -627,7 +684,7 @@ const App = () => {
     const isRestrictedNonStaff = user.role === 'guest' || isReadOnlyViewer;
 
     const canSeedCatalog = Boolean(
-      user.role !== 'guest' && ['owner', 'manager', 'system_admin'].includes(user.role)
+      user.role !== 'guest' && ['owner', 'manager'].includes(user.role)
     );
 
     setCategoriesLoading(true);
@@ -694,6 +751,7 @@ const App = () => {
               console.log('Seeding tables from INITIAL_TABLES...');
               const seedItems = INITIAL_TABLES.map(table => ({
                 id: table.id,
+                branchId: activeBranchId || DEFAULT_BRANCH_ID,
                 name: `Table ${table.number}`,
                 capacity: table.capacity,
                 status: table.status as any,
@@ -715,16 +773,18 @@ const App = () => {
             setTablesError(null);
           }
         } else {
-          const mappedTables: Table[] = data.map(doc => ({
-            id: doc.id,
-            number: doc.name.replace(/^Table\s+/i, ''),
-            x: doc.positionX,
-            y: doc.positionY,
-            capacity: doc.capacity,
-            status: doc.status as TableStatus,
-            shape: doc.shape as any,
-            ...(doc.zoneId ? { zoneId: doc.zoneId } : {}),
-          }));
+          const mappedTables: Table[] = data
+            .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+            .map(doc => ({
+              id: doc.id,
+              number: doc.name.replace(/^Table\s+/i, ''),
+              x: doc.positionX,
+              y: doc.positionY,
+              capacity: doc.capacity,
+              status: doc.status as TableStatus,
+              shape: doc.shape as any,
+              ...(doc.zoneId ? { zoneId: doc.zoneId } : {}),
+            }));
           const sorted = mappedTables.sort((a,b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
           setTables(sorted);
           setTablesLoading(false);
@@ -845,6 +905,7 @@ const App = () => {
               console.log('Seeding inventory from INITIAL_INGREDIENTS...');
               const seedItems = INITIAL_INGREDIENTS.map(ing => ({
                 id: ing.id,
+                branchId: activeBranchId || DEFAULT_BRANCH_ID,
                 name: ing.name,
                 unitOfMeasure: ing.unit,
                 currentStock: ing.stock,
@@ -866,12 +927,14 @@ const App = () => {
             setInventoryError(null);
           }
         } else {
-          const mappedIngredients: Ingredient[] = data.map(doc => ({
-            id: doc.id,
-            name: doc.name,
-            stock: doc.currentStock,
-            unit: doc.unitOfMeasure
-          }));
+          const mappedIngredients: Ingredient[] = data
+            .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+            .map(doc => ({
+              id: doc.id,
+              name: doc.name,
+              stock: doc.currentStock,
+              unit: doc.unitOfMeasure
+            }));
           const sorted = mappedIngredients.sort((a,b) => a.name.localeCompare(b.name));
           setIngredients(sorted);
           setInventoryLoading(false);
@@ -890,106 +953,152 @@ const App = () => {
       setActiveOrders([]);
       setOrdersError(null);
     }
-    const activeOrdersQuery = user.role === 'guest'
-      ? {
-          where: [{
-            field: 'customerId',
-            operator: '==' as const,
-            value: user.uid
-          }],
-          limit: 50
-        }
-      : {
-          where: [{
-            field: 'status',
-            operator: 'in' as const,
-            value: ['AWAITING_APPROVAL', 'PENDING', 'PREPARING', 'READY', 'SERVED']
-          }],
-          limit: 100
-        };
+    const activeOrderStatuses = ['AWAITING_APPROVAL', 'PENDING', 'PREPARING', 'READY', 'SERVED'];
+    const mapOrderDoc = (doc: any): Order => ({
+      id: doc.id,
+      tableId: doc.tableId,
+      branchId: doc.branchId,
+      paymentTiming: doc.paymentTiming,
+      idempotencyKey: doc.idempotencyKey,
+      sessionId: doc.sessionId || doc.guestSessionId,
+      statusHistory: Array.isArray(doc.statusHistory) ? doc.statusHistory : undefined,
+      reservationId: doc.reservationId,
+      partySize: typeof doc.partySize === 'number' ? doc.partySize : undefined,
+      customerId: doc.customerId,
+      customerName: doc.customerName,
+      status: doc.status as OrderStatus,
+      paymentStatus: doc.paymentStatus as PaymentStatus,
+      paymentMethod: doc.paymentMethod,
+      txRef: doc.txRef,
+      processorTransactionId: doc.processorTransactionId,
+      paymentChannel: doc.paymentChannel,
+      currency: doc.currency,
+      total: doc.grandTotal,
+      timestamp: doc.createdAt || Date.now(),
+      updatedAt: doc.updatedAt,
+      preparingStartedAt: doc.preparingStartedAt,
+      createdBy: (doc.orderSource as Role) || 'cashier',
+      guestAvatar: doc.guestAvatar,
+      guestColor: doc.guestColor,
+      items: (doc.items || []).map((item: any) => ({
+        id: item.menuItemId,
+        categoryId: item.legacyCartItem?.categoryId || 'cat_1', // legacy filler
+        name: item.name,
+        description: item.legacyCartItem?.description || '', // legacy filler
+        price: item.unitPrice,
+        image: item.legacyCartItem?.image || '', // legacy filler
+        status: MenuItemStatus.AVAILABLE,
+        available: true,
+        visible_to_guest: true,
+        cartId: item.id,
+        quantity: item.quantity,
+        selectedOptions: (item.optionsSelected || []).map((opt: any) => {
+          const rawMod = Number(opt?.price ?? opt?.priceModifier ?? 0);
+          return {
+            id: opt.optionId,
+            name: opt.name,
+            priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
+            isAvailable: true
+          };
+        }),
+        notes: item.notes,
+        groupId: item.legacyCartItem?.groupId,
+        groupName: item.legacyCartItem?.groupName
+      }))
+    });
 
-    const unsubscribeOrders = !isReadOnlyViewer ? firestore.orders.subscribeQuery(
-      user.organizationId,
-      activeOrdersQuery,
-      (data) => {
-        const mappedOrders: Order[] = data.map(doc => ({
-          id: doc.id,
-          tableId: doc.tableId,
-          reservationId: (doc as any).reservationId,
-          partySize: typeof (doc as any).partySize === 'number' ? (doc as any).partySize : undefined,
-          customerId: doc.customerId,
-          customerName: doc.customerName,
-          status: doc.status as OrderStatus,
-          paymentStatus: doc.paymentStatus as PaymentStatus,
-          paymentMethod: (doc as any).paymentMethod,
-          txRef: (doc as any).txRef,
-          processorTransactionId: (doc as any).processorTransactionId,
-          paymentChannel: (doc as any).paymentChannel,
-          currency: (doc as any).currency,
-          total: doc.grandTotal,
-          timestamp: doc.createdAt || Date.now(),
-          updatedAt: doc.updatedAt,
-          preparingStartedAt: (doc as any).preparingStartedAt,
-          createdBy: (doc.orderSource as Role) || 'cashier',
-          guestAvatar: doc.guestAvatar,
-          guestColor: doc.guestColor,
-          items: doc.items.map(item => ({
-            id: item.menuItemId,
-            categoryId: item.legacyCartItem?.categoryId || 'cat_1', // legacy filler
-            name: item.name,
-            description: item.legacyCartItem?.description || '', // legacy filler
-            price: item.unitPrice,
-            image: item.legacyCartItem?.image || '', // legacy filler
-            status: MenuItemStatus.AVAILABLE,
-            available: true,
-            visible_to_guest: true,
-            cartId: item.id,
-            quantity: item.quantity,
-            selectedOptions: (item.optionsSelected || []).map((opt: any) => {
-              const rawMod = Number(opt?.price ?? opt?.priceModifier ?? 0);
-              return {
-                id: opt.optionId,
-                name: opt.name,
-                priceModifier: Number.isFinite(rawMod) ? rawMod : 0,
-                isAvailable: true
-              };
-            }),
-            notes: item.notes,
-            groupId: item.legacyCartItem?.groupId,
-            groupName: item.legacyCartItem?.groupName
-          }))
-        }));
-        
-        // Sort in memory by timestamp descending to avoid requiring composite indexes on Firestore
-        mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
-        
-        setActiveOrders(mappedOrders);
-        if (user.role === 'guest') {
-          saveGuestSessionOrders(user.uid, mappedOrders);
+    const handleOrdersError = (err: any) => {
+      if (user.role === 'guest') {
+        console.warn('Guest orders listener fallback active:', err?.code || err?.message || err);
+        const cached = loadGuestSessionOrders(user.uid);
+        if (cached.length > 0) {
+          setActiveOrders(prev => {
+            const byId = new Map<string, Order>();
+            [...prev, ...cached].forEach(o => byId.set(o.id, o));
+            return Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+          });
         }
         setOrdersLoading(false);
         setOrdersError(null);
-      },
-      (err: any) => {
-        if (user.role === 'guest') {
-          console.warn('Guest orders listener fallback active:', err?.code || err?.message || err);
-          const cached = loadGuestSessionOrders(user.uid);
-          if (cached.length > 0) {
-            setActiveOrders(prev => {
-              const byId = new Map<string, Order>();
-              [...prev, ...cached].forEach(o => byId.set(o.id, o));
-              return Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
-            });
-          }
+      } else {
+        console.error('Orders subscription error:', err);
+        setOrdersError(err.message || 'Failed to sync active orders');
+        setOrdersLoading(false);
+      }
+    };
+
+    let unsubscribeOrders: () => void = () => {};
+    if (!isReadOnlyViewer) {
+      if (user.role === 'kitchen') {
+        // Static rules compliance for kitchen role: only PAY_AFTER or PAID orders may be queried.
+        let payAfterDocs: any[] = [];
+        let paidDocs: any[] = [];
+        const flushKitchenOrders = () => {
+          const byId = new Map<string, Order>();
+          [...payAfterDocs, ...paidDocs]
+            .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+            .filter(doc => activeOrderStatuses.includes(doc.status))
+            .filter(doc => !isPayNowUnpaidOrder(doc))
+            .forEach(doc => byId.set(doc.id, mapOrderDoc(doc)));
+          const merged = Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+          setActiveOrders(merged);
           setOrdersLoading(false);
           setOrdersError(null);
-        } else {
-          console.error('Orders subscription error:', err);
-          setOrdersError(err.message || 'Failed to sync active orders');
-          setOrdersLoading(false);
-        }
+        };
+        const unsubPayAfter = firestore.orders.subscribeQuery(
+          user.organizationId,
+          { where: [{ field: 'paymentTiming', operator: '==' as const, value: 'PAY_AFTER' }], limit: 100 },
+          (data) => { payAfterDocs = data; flushKitchenOrders(); },
+          handleOrdersError
+        );
+        const unsubPaid = firestore.orders.subscribeQuery(
+          user.organizationId,
+          { where: [{ field: 'paymentStatus', operator: '==' as const, value: 'PAID' }], limit: 50 },
+          (data) => { paidDocs = data; flushKitchenOrders(); },
+          handleOrdersError
+        );
+        unsubscribeOrders = () => {
+          unsubPayAfter();
+          unsubPaid();
+        };
+      } else {
+        const activeOrdersQuery = user.role === 'guest'
+          ? {
+              where: [{
+                field: 'customerId',
+                operator: '==' as const,
+                value: user.uid
+              }],
+              limit: 50
+            }
+          : {
+              where: [{
+                field: 'status',
+                operator: 'in' as const,
+                value: activeOrderStatuses
+              }],
+              limit: 100
+            };
+
+        unsubscribeOrders = firestore.orders.subscribeQuery(
+          user.organizationId,
+          activeOrdersQuery,
+          (data) => {
+            const mappedOrders: Order[] = data
+              .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+              .map(mapOrderDoc);
+            mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
+            setActiveOrders(mappedOrders);
+            if (user.role === 'guest') {
+              saveGuestSessionOrders(user.uid, mappedOrders);
+            }
+            setOrdersLoading(false);
+            setOrdersError(null);
+          },
+          handleOrdersError
+        );
       }
-    ) : () => {};
+    }
 
     setStaffLoading(!isRestrictedNonStaff);
     if (isRestrictedNonStaff) {
@@ -1343,7 +1452,7 @@ const App = () => {
       unsubscribeOrgProfile();
       unsubscribeSubscriptions();
     };
-  }, [user?.organizationId, user?.uid, user?.role, mock.isMockModeActive]);
+  }, [user?.organizationId, user?.uid, user?.role, activeBranchId, mock.isMockModeActive]);
 
   const cleanDeepLinkUrlIfResolved = useCallback(() => {
     try {
@@ -1822,11 +1931,13 @@ const App = () => {
       if (auth?.currentUser) {
         logAction('SESSION_TERMINATION', 'User', user?.staffCode || user?.sessionId || 'Unknown', ActionOutcome.SUCCESS);
       }
+      clearStoredSupportSession();
       clearSessionState();
       await authLogout();
     } catch (err) {
       console.error('Logout failed:', err);
     } finally {
+      clearStoredSupportSession();
       clearSessionState();
       setIsTerminating(false);
     }
@@ -1840,6 +1951,15 @@ const App = () => {
     }
     setIsTerminating(true);
     try {
+      if (user?.role === 'guest') {
+        await clearGuestSession({
+          organizationId: user.organizationId,
+          sessionId: activeGuestSessionId,
+          guestUid: user.uid,
+          isStaff: false,
+        });
+        setActiveGuestSessionId(null);
+      }
       if (user?.role === 'guest' && guestActiveOrders.length > 0) {
         logAction('GUEST_EXIT_ACTIVE', 'User', user?.sessionId || 'Unknown', ActionOutcome.SUCCESS, 'Guest exited UI while orders are pending.');
       } else {
@@ -1853,7 +1973,7 @@ const App = () => {
       clearSessionState();
       setIsTerminating(false);
     }
-  }, [user, guestActiveOrders, logAction, authLogout, clearSessionState, mock.isMockModeActive, mock.exitMockMode]);
+  }, [user, activeGuestSessionId, guestActiveOrders, logAction, authLogout, clearSessionState, mock.isMockModeActive, mock.exitMockMode]);
 
   const handleUnauthorizedRoute = useCallback(() => {
     if (!user || user.role === 'guest') {
@@ -2219,8 +2339,16 @@ const App = () => {
     );
   }, [tables, showQRToast]);
 
+  useEffect(() => {
+    orderIdempotencyKeyRef.current = null;
+  }, [cart]);
+
   const executeSubmitOrder = useCallback(async () => {
     if (!user || !user.organizationId || cart.length === 0) return;
+    if (isReadOnlyAdmin) {
+      showQRToast('System Administrator is read-only on tenant orders.', 'error');
+      return;
+    }
     if (isSubmittingOrderRef.current) return;
 
     // Validate finite non-negative prices and positive integer quantities
@@ -2296,10 +2424,26 @@ const App = () => {
         return baseItem;
       }));
 
+      const idempotencyKey = orderIdempotencyKeyRef.current || generateIdempotencyKey('ord');
+      orderIdempotencyKeyRef.current = idempotencyKey;
+      const nowMs = Date.now();
+      const initialHistoryEntry = {
+        status: initialOrderStatus,
+        at: nowMs,
+        by: user.uid || 'SYSTEM',
+        role: user.role,
+        note: isGuestOrder ? 'Guest QR order placed (PAY_AFTER)' : 'Staff order submitted'
+      };
+
       // Offline/local fallback if Firebase Anonymous Auth is disabled in Console OR in Mock Test Mode
       if ((isGuestOrder && !auth?.currentUser) || mock.isMockModeActive) {
         const localOrder: Order = {
-          id: `local_${Date.now()}`,
+          id: `local_${idempotencyKey}`,
+          branchId: activeBranchId,
+          paymentTiming: 'PAY_AFTER',
+          idempotencyKey,
+          sessionId: isGuestOrder ? (activeGuestSessionId || undefined) : undefined,
+          statusHistory: [initialHistoryEntry],
           tableId: effectiveTableNumber,
           reservationId: resCtx?.reservationId,
           partySize: resCtx?.partySize,
@@ -2308,13 +2452,14 @@ const App = () => {
           status: initialOrderStatus,
           paymentStatus: PaymentStatus.PENDING,
           total: totalAmount,
-          timestamp: Date.now(),
+          timestamp: nowMs,
           createdBy: user.role,
           guestAvatar: user.guestAvatar,
           guestColor: user.guestColor,
           items: cart
         };
-        setActiveOrders(prev => [localOrder, ...prev]);
+        setActiveOrders(prev => prev.some(o => o.idempotencyKey === idempotencyKey) ? prev : [localOrder, ...prev]);
+        orderIdempotencyKeyRef.current = null;
         if (resCtx?.reservationId) {
           setReservations(prev =>
             prev.map(r =>
@@ -2334,6 +2479,10 @@ const App = () => {
       }
 
       const orderDoc: Record<string, any> = {
+        branchId: activeBranchId,
+        paymentTiming: 'PAY_AFTER',
+        idempotencyKey,
+        statusHistory: [initialHistoryEntry],
         customerName: effectiveCustomerName,
         customerId: user.uid,
         orderType: effectiveTableNumber ? 'DINE_IN' : 'TAKEAWAY',
@@ -2348,12 +2497,14 @@ const App = () => {
         items: preparedItems
       };
       if (effectiveTableNumber) orderDoc.tableId = effectiveTableNumber;
+      if (isGuestOrder && activeGuestSessionId) orderDoc.sessionId = activeGuestSessionId;
       if (!isGuestOrder && resCtx?.reservationId) orderDoc.reservationId = resCtx.reservationId;
       if (!isGuestOrder && typeof resCtx?.partySize === 'number') orderDoc.partySize = resCtx.partySize;
       if (user.guestAvatar) orderDoc.guestAvatar = user.guestAvatar;
       if (user.guestColor) orderDoc.guestColor = user.guestColor;
 
-      const created = await firestore.orders.create(user.organizationId, orderDoc as any, user.uid || 'SYSTEM');
+      const created = await firestore.orders.set(user.organizationId, idempotencyKey, orderDoc as any, user.uid || 'SYSTEM');
+      orderIdempotencyKeyRef.current = null;
 
       // Link order back to the originating reservation without dropping existing linked orderIds
       if (!isGuestOrder && resCtx?.reservationId) {
@@ -2373,6 +2524,11 @@ const App = () => {
 
       const submittedOrder: Order = {
         id: created.id,
+        branchId: activeBranchId,
+        paymentTiming: 'PAY_AFTER',
+        idempotencyKey,
+        sessionId: isGuestOrder ? (activeGuestSessionId || undefined) : undefined,
+        statusHistory: [initialHistoryEntry],
         tableId: effectiveTableNumber,
         reservationId: !isGuestOrder ? resCtx?.reservationId : undefined,
         partySize: !isGuestOrder ? resCtx?.partySize : undefined,
@@ -2418,15 +2574,16 @@ const App = () => {
       isSubmittingOrderRef.current = false;
       setIsSubmittingOrder(false);
     }
-  }, [user, cart, logAction, tables, selectedTableId, showQRToast, activeReservationContext, reservations, mock.isMockModeActive]);
+  }, [user, isReadOnlyAdmin, activeBranchId, activeGuestSessionId, cart, logAction, tables, selectedTableId, showQRToast, activeReservationContext, reservations, mock.isMockModeActive]);
 
   const handleApproveGuestOrder = useCallback(async (o: Order) => {
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
-      showQRToast('Insufficient permissions to approve orders.', 'error');
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
+      showQRToast(isReadOnlyAdmin ? 'System Administrator is read-only.' : 'Insufficient permissions to approve orders.', 'error');
       return;
     }
+    const historyEntry = { status: OrderStatus.PENDING, at: Date.now(), by: user.uid || 'SYSTEM', role: user.role, note: 'Guest order approved' };
     if (mock.isMockModeActive || o.id.startsWith('local_')) {
-      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.PENDING, updatedAt: Date.now() } : ord));
+      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.PENDING, updatedAt: Date.now(), statusHistory: [...(ord.statusHistory || []), historyEntry] } : ord));
       if (mock.isMockModeActive) {
         mock.updateMockOrder(o.id, { status: OrderStatus.PENDING });
       }
@@ -2434,17 +2591,23 @@ const App = () => {
       showQRToast(`Order #${o.id.slice(-4)} approved.`, 'success');
       return;
     }
-    await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.PENDING }, user.uid || 'SYSTEM');
-    logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} approved guest request.`);
-  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
+    try {
+      await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.PENDING, statusHistory: firestoreArrayUnion(historyEntry) } as any, user.uid || 'SYSTEM');
+      logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} approved guest request.`);
+    } catch (err: any) {
+      showQRToast(err?.message || 'Unable to approve order. Check your role permissions.', 'error');
+      logAction('ORDER_APPROVED', 'Order', o.id, ActionOutcome.FAILURE, err?.message);
+    }
+  }, [user, isReadOnlyAdmin, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleRejectGuestOrder = useCallback(async (o: Order) => {
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
-      showQRToast('Insufficient permissions to reject orders.', 'error');
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_ORDERS)) {
+      showQRToast(isReadOnlyAdmin ? 'System Administrator is read-only.' : 'Insufficient permissions to reject orders.', 'error');
       return;
     }
+    const historyEntry = { status: OrderStatus.CANCELLED, at: Date.now(), by: user.uid || 'SYSTEM', role: user.role, note: 'Guest order rejected' };
     if (mock.isMockModeActive || o.id.startsWith('local_')) {
-      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.CANCELLED, updatedAt: Date.now() } : ord));
+      setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.CANCELLED, updatedAt: Date.now(), statusHistory: [...(ord.statusHistory || []), historyEntry] } : ord));
       if (mock.isMockModeActive) {
         mock.updateMockOrder(o.id, { status: OrderStatus.CANCELLED });
       }
@@ -2452,9 +2615,14 @@ const App = () => {
       showQRToast(`Order #${o.id.slice(-4)} rejected.`, 'info');
       return;
     }
-    await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.CANCELLED }, user.uid || 'SYSTEM');
-    logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} rejected guest request.`);
-  }, [user, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
+    try {
+      await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.CANCELLED, statusHistory: firestoreArrayUnion(historyEntry) } as any, user.uid || 'SYSTEM');
+      logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.SUCCESS, `Staff ${user?.name} rejected guest request.`);
+    } catch (err: any) {
+      showQRToast(err?.message || 'Unable to reject order. Check your role permissions.', 'error');
+      logAction('ORDER_REJECTED', 'Order', o.id, ActionOutcome.FAILURE, err?.message);
+    }
+  }, [user, isReadOnlyAdmin, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleCashierConfirmPayment = useCallback(async (
     o: Order,
@@ -2467,10 +2635,11 @@ const App = () => {
       currency?: string;
     }
   ) => {
-    if (!user?.organizationId || !hasPermission(Permission.PROCESS_PAYMENTS)) {
-      showQRToast('Insufficient permissions to process payments.', 'error');
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.PROCESS_PAYMENTS)) {
+      showQRToast(isReadOnlyAdmin ? 'System Administrator is read-only.' : 'Insufficient permissions to process payments.', 'error');
       return;
     }
+    const historyEntry = { status: OrderStatus.PAID, at: Date.now(), by: user.uid || 'SYSTEM', role: user.role, note: `Payment confirmed (${method})` };
     const settledPatch: Partial<Order> = {
       status: OrderStatus.PAID,
       paymentStatus: PaymentStatus.PAID,
@@ -2479,7 +2648,8 @@ const App = () => {
       processorTransactionId: meta?.processorTransactionId || o.processorTransactionId,
       paymentChannel: meta?.channel || o.paymentChannel,
       currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD'),
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      statusHistory: [...(o.statusHistory || []), historyEntry]
     };
     if (mock.isMockModeActive || o.id.startsWith('local_')) {
       setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, ...settledPatch } : ord));
@@ -2525,7 +2695,8 @@ const App = () => {
           processorTransactionId: meta?.processorTransactionId || o.processorTransactionId,
           channel: meta?.channel || o.paymentChannel,
           gateway: meta?.gateway || (method === 'CHAPA' ? 'SANDBOX_SIMULATOR' : 'MANUAL'),
-          currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD')
+          currency: meta?.currency || o.currency || (method === 'CHAPA' ? 'ETB' : 'USD'),
+          statusHistoryEntry: historyEntry
         }
       );
       setLastConfirmedOrder({
@@ -2586,9 +2757,14 @@ const App = () => {
           : error?.message || 'Payment settlement failed.';
       showQRToast(friendlyMessage, 'error');
     }
-  }, [user, hasPermission, activeUserShift, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
+  }, [user, isReadOnlyAdmin, hasPermission, activeUserShift, logAction, showQRToast, mock.isMockModeActive, mock.updateMockOrder]);
 
   const handleChapaCompletion = useCallback(async (payload: ChapaPaymentCompletionPayload) => {
+    if (!CHAPA_ENABLED) {
+      showQRToast('Online Chapa checkout is currently disabled. Pay via Cash or Card at the cashier.', 'info');
+      setChapaTargetOrder(null);
+      return;
+    }
     if (!user?.organizationId) return;
     const isStaffCashier = user.role !== 'guest' && hasPermission(Permission.PROCESS_PAYMENTS);
     const expectedAmount = Number((payload.order as any).grandTotal ?? payload.order.total ?? 0);
@@ -2767,8 +2943,8 @@ const App = () => {
       else showQRToast(res.error || 'Failed to create table.', 'error');
       return res.ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
-      showQRToast('Insufficient permissions to create floor tables.', 'error');
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager'].includes(user.role)) {
+      showQRToast(isReadOnlyAdmin ? 'System Administrator is read-only.' : 'Insufficient permissions to create floor tables.', 'error');
       return false;
     }
     if (tables.some(t => t.number.trim().toLowerCase() === trimmedNumber.toLowerCase())) {
@@ -2780,6 +2956,7 @@ const App = () => {
     const tableId = `tbl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     try {
       await firestore.tables.set(user.organizationId, tableId, {
+        branchId: activeBranchId,
         name: `Table ${trimmedNumber}`,
         positionX: x,
         positionY: y,
@@ -2824,7 +3001,7 @@ const App = () => {
       if (ok) showQRToast(`Updated Table ${trimmedNumber} (mock).`, 'success');
       return ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to modify floor tables.', 'error');
       return false;
     }
@@ -2890,7 +3067,7 @@ const App = () => {
       if (ok) showQRToast(`Deleted Table ${target.number} (mock).`, 'success');
       return ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_FLOOR) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete floor tables.', 'error');
       return false;
     }
@@ -2907,8 +3084,8 @@ const App = () => {
   }, [user, tables, activeOrders, reservations, hasPermission, logAction, showQRToast, mock.isMockModeActive, mock.deleteMockTable]);
 
   const handleCreateIngredient = useCallback(async (ing: Partial<Ingredient>): Promise<boolean> => {
-    if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
-      showQRToast('Insufficient permissions to create inventory items.', 'error');
+    if (isReadOnlyAdmin || !user?.organizationId || !['owner', 'manager'].includes(user.role)) {
+      showQRToast(isReadOnlyAdmin ? 'System Administrator is read-only.' : 'Insufficient permissions to create inventory items.', 'error');
       return false;
     }
     try {
@@ -2919,6 +3096,7 @@ const App = () => {
       }
       const roundedStock = Math.round(rawStock * 10000) / 10000;
       const payload = {
+        branchId: activeBranchId,
         name: (ing.name || 'New Ingredient').trim(),
         description: '',
         unitOfMeasure: ing.unit,
@@ -2958,7 +3136,7 @@ const App = () => {
   }, [user, mock.isMockModeActive, logAction, showQRToast]);
 
   const handleUpdateIngredient = useCallback(async (id: string, updates: Partial<Ingredient>): Promise<boolean> => {
-    const canManageInventory = ['owner', 'manager', 'system_admin'].includes(user?.role || '');
+    const canManageInventory = !isReadOnlyAdmin && ['owner', 'manager'].includes(user?.role || '');
     const canAdjustStockOnly = ['supervisor', 'cashier'].includes(user?.role || '');
     if (!user?.organizationId || (!canManageInventory && !canAdjustStockOnly)) {
       showQRToast('Insufficient permissions to update inventory.', 'error');
@@ -3052,7 +3230,7 @@ const App = () => {
   }, [user, ingredients, mock.isMockModeActive, showQRToast]);
 
   const handleDeleteIngredient = useCallback(async (id: string): Promise<boolean> => {
-    if (!user?.organizationId || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete inventory items.', 'error');
       return false;
     }
@@ -3232,7 +3410,7 @@ const App = () => {
       showQRToast(`Added ${addedCount} mock record${addedCount === 1 ? '' : 's'}.`, 'success');
       return true;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to add menu items.', 'error');
       return false;
     }
@@ -3295,7 +3473,7 @@ const App = () => {
       if (ok) showQRToast(`Updated "${updatedItem.name}" (mock).`, 'success');
       return ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to edit menu items.', 'error');
       return false;
     }
@@ -3349,7 +3527,7 @@ const App = () => {
       else showQRToast(res.error || 'Failed to save category.', 'error');
       return res.ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to manage menu categories.', 'error');
       return false;
     }
@@ -3395,7 +3573,7 @@ const App = () => {
       else showQRToast(res.error || 'Failed to delete category.', 'error');
       return res.ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete menu categories.', 'error');
       return false;
     }
@@ -3451,7 +3629,7 @@ const App = () => {
       else showQRToast(res.error || 'Failed to create menu item.', 'error');
       return res.ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to create menu items.', 'error');
       return false;
     }
@@ -3484,7 +3662,7 @@ const App = () => {
       if (ok) showQRToast(`Deleted "${target?.name || 'item'}" (mock).`, 'success');
       return ok;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to delete menu items.', 'error');
       return false;
     }
@@ -3505,7 +3683,7 @@ const App = () => {
       mock.toggleMockRecordAvailability(id);
       return;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to modify menu availability.', 'error');
       return;
     }
@@ -3525,7 +3703,7 @@ const App = () => {
       mock.toggleMockRecordGuestVisibility(id);
       return;
     }
-    if (!user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager', 'system_admin'].includes(user.role)) {
+    if (isReadOnlyAdmin || !user?.organizationId || !hasPermission(Permission.MANAGE_MENU) || !['owner', 'manager'].includes(user.role)) {
       showQRToast('Insufficient permissions to modify guest visibility.', 'error');
       return;
     }
@@ -4608,7 +4786,26 @@ const App = () => {
   }
 
   return (
-    <div className={`h-[100dvh] w-full flex flex-col overflow-hidden font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
+    <div className={`min-h-[100dvh] w-full flex flex-col font-sans ${theme === 'dark' ? 'dark bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f9] text-slate-900'}`}>
+      {isReadOnlyAdmin && supportSession && (
+        <div
+          role="status"
+          className="shrink-0 bg-slate-900 text-amber-200 border-b border-amber-500/40 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs z-[145]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <i className="fas fa-eye text-[11px] shrink-0" aria-hidden="true"></i>
+            <span className="font-semibold">Read-Only Support Mode</span>
+            <span className="text-slate-300 truncate max-w-[40ch]" title={supportSession.reason}>
+              — {supportSession.reason}
+            </span>
+          </div>
+          {supportSession.ticketRef && (
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-amber-400/15 text-amber-200 shrink-0">
+              {supportSession.ticketRef}
+            </span>
+          )}
+        </div>
+      )}
       {mock.isMockModeActive && (
         isBannerMinimized ? (
           <div
@@ -4678,7 +4875,7 @@ const App = () => {
           </div>
         )
       )}
-      <div className="flex-1 min-h-0 w-full flex overflow-hidden">
+      <div className="flex-1 min-h-0 w-full flex">
       {user && (
         <Sidebar 
           user={user} activeView={activeView} onChangeView={setActiveView} 
@@ -4705,7 +4902,7 @@ const App = () => {
         />
       )}
 
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
       {/* Compact 52px Top Header Bar */}
       {user && (
         <header className="h-[52px] shrink-0 px-3 md:px-5 bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 z-30">
@@ -4799,6 +4996,8 @@ const App = () => {
               </button>
             )}
 
+            <DisplayScaleControl compact />
+
             <button
               type="button"
               onClick={toggleTheme}
@@ -4824,10 +5023,16 @@ const App = () => {
                <p className="text-slate-600 dark:text-slate-300 text-sm mx-auto mb-4">
                  {authError.message}
                </p>
-               {authError.email && (
-                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-6">
-                   Signed in as: {authError.email}
+               {authError.code && (
+                 <p className="text-[11px] font-mono text-rose-600 dark:text-rose-300 mb-2">
+                   Code: {authError.code}
                  </p>
+               )}
+               {(authError.email || authError.uid) && (
+                 <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mb-6 space-y-0.5 break-all">
+                   {authError.email && <p>Signed in as: {authError.email}</p>}
+                   {authError.uid && <p>UID: {authError.uid}</p>}
+                 </div>
                )}
 
                {authError.type === 'profile' && (
@@ -4990,19 +5195,30 @@ const App = () => {
                     submittedPayments={activeOrders.filter(o => o.paymentStatus === PaymentStatus.SUBMITTED)}
                     unpaidOrders={activeOrders.filter(o => o.paymentStatus !== PaymentStatus.PAID && o.paymentStatus !== PaymentStatus.SUBMITTED && o.status !== OrderStatus.CANCELLED && o.status !== OrderStatus.AWAITING_APPROVAL)}
                     onCashierConfirmPayment={handleCashierConfirmPayment}
-                    onGuestSubmitPayment={(o: Order) => setChapaTargetOrder(o)}
+                    onGuestSubmitPayment={(o: Order) => {
+                      if (!CHAPA_ENABLED) {
+                        showQRToast('Online Chapa checkout is disabled. Pay via Cash or Card at the cashier.', 'info');
+                        return;
+                      }
+                      setChapaTargetOrder(o);
+                    }}
                     readyOrders={activeOrders.filter(o => o.status === OrderStatus.READY)}
                     onServeOrder={async (o: Order) => {
+                        if (isReadOnlyAdmin) {
+                           showQRToast('System Administrator is read-only.', 'error');
+                           return;
+                        }
                         if (user?.organizationId) {
+                           const historyEntry = { status: OrderStatus.SERVED, at: Date.now(), by: user.uid || 'SYSTEM', role: user.role, note: 'Order served' };
                            if (mock.isMockModeActive || o.id.startsWith('local_')) {
-                              setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.SERVED, updatedAt: Date.now() } : ord));
+                              setActiveOrders(prev => prev.map(ord => ord.id === o.id ? { ...ord, status: OrderStatus.SERVED, updatedAt: Date.now(), statusHistory: [...(ord.statusHistory || []), historyEntry] } : ord));
                               if (mock.isMockModeActive) {
                                  mock.updateMockOrder(o.id, { status: OrderStatus.SERVED });
                               }
                               logAction('ORDER_SERVED', 'Order', o.id, ActionOutcome.SUCCESS, 'Served locally (mock/local).');
                               return;
                            }
-                           await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.SERVED }, user.uid || 'SYSTEM');
+                           await firestore.orders.update(user.organizationId, o.id, { status: OrderStatus.SERVED, statusHistory: firestoreArrayUnion(historyEntry) } as any, user.uid || 'SYSTEM');
                            logAction('ORDER_SERVED', 'Order', o.id, ActionOutcome.SUCCESS);
                         }
                     }}
@@ -5024,16 +5240,22 @@ const App = () => {
 
               {activeView === 'KDS' && (
                 <ProtectedRoute user={user} allowedRoles={KDS_ACCESS} onUnauthorized={handleUnauthorizedRoute}>
-                  <KDSView categories={categories} orders={activeOrders} updateOrderStatus={async (id, s) => {
+                  <KDSView categories={categories} orders={activeOrders.filter(o => !isPayNowUnpaidOrder(o))} updateOrderStatus={async (id, s) => {
+                      if (isReadOnlyAdmin) {
+                          showQRToast('System Administrator is read-only.', 'error');
+                          return;
+                      }
                       if (user?.organizationId) {
-                          const updates: any = { status: s, updatedAt: Date.now() };
+                          const nowMs = Date.now();
+                          const historyEntry = { status: s, at: nowMs, by: user.uid || 'SYSTEM', role: user.role, note: 'Kitchen status updated' };
+                          const updates: any = { status: s, updatedAt: nowMs, statusHistory: firestoreArrayUnion(historyEntry) };
                           if (s === OrderStatus.PREPARING) {
-                              updates.preparingStartedAt = Date.now();
+                              updates.preparingStartedAt = nowMs;
                           }
                           if (mock.isMockModeActive || id.startsWith('local_')) {
-                              setActiveOrders(prev => prev.map(ord => ord.id === id ? { ...ord, ...updates } : ord));
+                              setActiveOrders(prev => prev.map(ord => ord.id === id ? { ...ord, status: s, updatedAt: nowMs, ...(s === OrderStatus.PREPARING ? { preparingStartedAt: nowMs } : {}), statusHistory: [...(ord.statusHistory || []), historyEntry] } : ord));
                               if (mock.isMockModeActive) {
-                                  mock.updateMockOrder(id, updates);
+                                  mock.updateMockOrder(id, { status: s, updatedAt: nowMs, ...(s === OrderStatus.PREPARING ? { preparingStartedAt: nowMs } : {}) });
                               }
                               return;
                           }
@@ -5278,7 +5500,13 @@ const App = () => {
                   onOpenHistory={() => setIsHistoryModalOpen(true)}
                   onOpenLogout={() => setIsLogoutModalOpen(true)}
                   customerActiveOrders={guestActiveOrders}
-                  onGuestSubmitPayment={(o: Order) => setChapaTargetOrder(o)}
+                  onGuestSubmitPayment={(o: Order) => {
+                    if (!CHAPA_ENABLED) {
+                      showQRToast('Online Chapa checkout is disabled. Pay after your meal with Cash or Card.', 'info');
+                      return;
+                    }
+                    setChapaTargetOrder(o);
+                  }}
                   onOpenScanner={() => setIsScannerOpen(true)}
                   selectedTable={tables.find(t => t.id === selectedTableId)}
                   onOpenTableMap={() => setIsTableModalOpen(true)}
@@ -5303,7 +5531,7 @@ const App = () => {
                         tables={tables}
                         orders={activeOrders}
                         onUpdateTable={handleUpdateTable}
-                        canManageFloor={hasPermission(Permission.MANAGE_FLOOR) && ['owner', 'manager', 'system_admin'].includes(user.role)}
+                        canManageFloor={!isReadOnlyAdmin && hasPermission(Permission.MANAGE_FLOOR) && ['owner', 'manager'].includes(user.role)}
                       />
                     </Suspense>
                   ) : (
@@ -5379,14 +5607,25 @@ const App = () => {
                 />
                 <CustomerHistoryModal isOpen={isHistoryModalOpen} onClose={() => setIsHistoryModalOpen(false)} orders={historyOrders} />
                 <QRScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} onScan={handleQRScan} />
-                <ChapaCheckoutModal
-                    isOpen={!!chapaTargetOrder}
-                    onClose={() => setChapaTargetOrder(null)}
-                    order={chapaTargetOrder}
-                    user={user}
+                {CHAPA_ENABLED && (
+                  <ChapaCheckoutModal
+                      isOpen={!!chapaTargetOrder}
+                      onClose={() => setChapaTargetOrder(null)}
+                      order={chapaTargetOrder}
+                      user={user}
+                      organizationId={user.organizationId}
+                      onSuccess={handleChapaCompletion}
+                  />
+                )}
+                {isReadOnlyAdmin && user.organizationId && !supportSession && (
+                  <SupportAccessModal
+                    isOpen={true}
                     organizationId={user.organizationId}
-                    onSuccess={handleChapaCompletion}
-                />
+                    organizationName={orgProfile?.name}
+                    onAuthorized={(session) => setSupportSession(session)}
+                    onSignOut={() => void handleLogout()}
+                  />
+                )}
                 {canUseShiftControls(user.role) && (
                   <ShiftDrawerModal
                     isOpen={isShiftModalOpen}

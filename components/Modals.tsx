@@ -23,6 +23,7 @@ import {
 import { Button } from './Button';
 import { askAssistant } from '../services/geminiService';
 import { downloadInvoice } from '../services/invoiceService';
+import { CHAPA_ENABLED } from '../lib/featureFlags';
 import {
   ChapaChannel,
   ChapaInitializeResult,
@@ -1022,6 +1023,10 @@ export const ChapaCheckoutModal = ({
 
   const startSession = async () => {
     if (!order) return;
+    if (!CHAPA_ENABLED) {
+      setErrorMsg(null);
+      return;
+    }
     if (!serverApiEnabled) {
       setErrorMsg(null);
       return;
@@ -1159,7 +1164,20 @@ export const ChapaCheckoutModal = ({
         </header>
 
         <div className="p-7 space-y-5 max-h-[75vh] overflow-y-auto custom-scrollbar">
-          {!serverApiEnabled ? (
+          {!CHAPA_ENABLED ? (
+            <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider">
+                <i className="fas fa-ban"></i>
+                <span>Online Chapa Checkout Disabled</span>
+              </div>
+              <p className="text-xs font-semibold leading-relaxed">
+                Online Chapa payment is coming soon. Please pay after your meal using Cash or Card at the cashier counter.
+              </p>
+              <Button variant="secondary" className="w-full h-10 mt-2 text-xs font-black uppercase tracking-widest" onClick={onClose}>
+                Close
+              </Button>
+            </div>
+          ) : !serverApiEnabled ? (
             <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 space-y-2">
               <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider">
                 <i className="fas fa-server"></i>

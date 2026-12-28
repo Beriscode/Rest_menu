@@ -1,6 +1,7 @@
 
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Order, OrderStatus, Role, Permission, MenuCategory } from '../types';
+import { isPayNowUnpaidOrder, isReadOnlySystemAdminRole } from '../lib/featureFlags';
 
 interface KDSViewProps {
     orders: Order[];
@@ -146,9 +147,15 @@ const KDSView: React.FC<KDSViewProps> = ({ orders, categories = [], updateOrderS
   const prevConfirmedIds = useRef<Set<string>>(new Set());
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const canPrepare = hasPermission(Permission.PREPARE_ORDERS);
+  const isReadOnlyAdmin = isReadOnlySystemAdminRole(userRole);
+  const canPrepare = !isReadOnlyAdmin && hasPermission(Permission.PREPARE_ORDERS);
 
-  const activeOrders = orders.filter(o => 
+  const visibleOrders = useMemo(
+    () => orders.filter(o => !isPayNowUnpaidOrder(o)),
+    [orders]
+  );
+
+  const activeOrders = visibleOrders.filter(o => 
     o.status === OrderStatus.PENDING || 
     o.status === OrderStatus.PREPARING ||
     o.status === OrderStatus.READY
@@ -162,7 +169,7 @@ const KDSView: React.FC<KDSViewProps> = ({ orders, categories = [], updateOrderS
   }, []);
 
   useEffect(() => {
-    const currentConfirmedIds = orders.filter(o => o.status === OrderStatus.PENDING).map(o => o.id);
+    const currentConfirmedIds = visibleOrders.filter(o => o.status === OrderStatus.PENDING).map(o => o.id);
     const newOrderIds = currentConfirmedIds.filter(id => !prevConfirmedIds.current.has(id));
     
     if (newOrderIds.length > 0 && prevConfirmedIds.current.size > 0) {
@@ -171,7 +178,7 @@ const KDSView: React.FC<KDSViewProps> = ({ orders, categories = [], updateOrderS
         setTimeout(() => setShowToast(false), 6000);
     }
     prevConfirmedIds.current = new Set(currentConfirmedIds);
-  }, [orders]);
+  }, [visibleOrders]);
 
   const sortedOrders = [...activeOrders].sort((a, b) => a.timestamp - b.timestamp);
 
@@ -198,7 +205,7 @@ const KDSView: React.FC<KDSViewProps> = ({ orders, categories = [], updateOrderS
          </span>
        </div>
 
-       <StationAlerts orders={orders} categories={categories} />
+       <StationAlerts orders={visibleOrders} categories={categories} />
 
        {activeOrders.length === 0 ? (
          <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-xl border border-dashed border-border bg-white dark:bg-[#0f1b15]">

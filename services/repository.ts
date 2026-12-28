@@ -68,6 +68,11 @@ export const FirestoreCollections = {
   SUPPLIER_INVOICES: 'supplierInvoices',
   INVOICE_MATCH_RESULTS: 'invoiceMatchResults',
   SUPPLIER_PAYMENTS: 'supplierPayments',
+  GUEST_SESSIONS: 'guestSessions',
+  SUPPORT_ACCESS_LOGS: 'supportAccessLogs',
+  RATINGS: 'ratings',
+  COMPLAINTS: 'complaints',
+  PROMOTIONS: 'promotions',
 } as const;
 
 import { auth } from '../lib/firebase';

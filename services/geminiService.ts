@@ -8,6 +8,7 @@ import {
   ServerApiUnavailableError
 } from '../lib/hostingCapabilities';
 import { MenuItem, MenuCategory, CartItem, Role, AuditLog, MenuItemStatus } from '../types';
+import { MENU_DIGITALIZATION_ENABLED } from '../lib/featureFlags';
 
 /**
  * Client-side image resizing before forwarding to the server-side AI proxy.
@@ -92,6 +93,9 @@ export const digitizeMenuFromImage = async (
   categories: MenuCategory[],
   organizationId?: string | null
 ): Promise<Partial<MenuItem>[]> => {
+  if (!MENU_DIGITALIZATION_ENABLED) {
+    throw new Error('Menu digitization is coming soon. Please view or manage menu items manually.');
+  }
   if (!isServerApiEnabled()) {
     throw new ServerApiUnavailableError();
   }

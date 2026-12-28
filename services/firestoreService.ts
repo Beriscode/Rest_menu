@@ -26,6 +26,11 @@ import {
   RoleDefinitionDoc,
   TaskDoc,
   ShiftDoc,
+  GuestSessionDoc,
+  SupportAccessLogDoc,
+  RatingDoc,
+  ComplaintDoc,
+  PromotionDoc,
 } from '../types/firestoreSchema';
 
 /**
@@ -38,6 +43,7 @@ export class FirestoreService {
   public organizations: RootRepository<OrganizationDoc>;
   public users: RootRepository<UserDoc>;
   public memberships: RootRepository<any>;
+  public supportAccessLogs: RootRepository<SupportAccessLogDoc>;
 
   // User sub-collections
   public userFiles: import('./repository').UserSubcollectionRepository<any>;
@@ -68,11 +74,16 @@ export class FirestoreService {
   public supplierInvoices: SupplierInvoiceRepository;
   public invoiceMatchResults: InvoiceMatchResultRepository;
   public supplierPayments: SupplierPaymentRepository;
+  public guestSessions: BaseRepository<GuestSessionDoc>;
+  public ratings: BaseRepository<RatingDoc>;
+  public complaints: BaseRepository<ComplaintDoc>;
+  public promotions: BaseRepository<PromotionDoc>;
 
   constructor(dbInst: Firestore) {
     this.organizations = new RootRepository<OrganizationDoc>(dbInst, FirestoreCollections.ORGANIZATIONS);
     this.users = new RootRepository<UserDoc>(dbInst, FirestoreCollections.USERS);
     this.memberships = new RootRepository<any>(dbInst, FirestoreCollections.MEMBERSHIPS);
+    this.supportAccessLogs = new RootRepository<SupportAccessLogDoc>(dbInst, FirestoreCollections.SUPPORT_ACCESS_LOGS);
     
     this.userFiles = new UserSubcollectionRepository<any>(dbInst, 'files');
 
@@ -101,6 +112,10 @@ export class FirestoreService {
     this.supplierInvoices = new SupplierInvoiceRepository(dbInst, FirestoreCollections.SUPPLIER_INVOICES);
     this.invoiceMatchResults = new InvoiceMatchResultRepository(dbInst, FirestoreCollections.INVOICE_MATCH_RESULTS);
     this.supplierPayments = new SupplierPaymentRepository(dbInst, FirestoreCollections.SUPPLIER_PAYMENTS);
+    this.guestSessions = new BaseRepository<GuestSessionDoc>(dbInst, FirestoreCollections.GUEST_SESSIONS);
+    this.ratings = new BaseRepository<RatingDoc>(dbInst, FirestoreCollections.RATINGS);
+    this.complaints = new BaseRepository<ComplaintDoc>(dbInst, FirestoreCollections.COMPLAINTS);
+    this.promotions = new BaseRepository<PromotionDoc>(dbInst, FirestoreCollections.PROMOTIONS);
   }
 }
 

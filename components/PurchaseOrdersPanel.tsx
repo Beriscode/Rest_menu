@@ -16,7 +16,7 @@ interface PurchaseOrdersPanelProps {
   mockMode?: boolean;
 }
 
-const MANAGER_ROLES = ['system_admin', 'owner', 'manager'];
+const MANAGER_ROLES = ['owner', 'manager'];
 
 const STATUS_BADGE_MAP: Record<PurchaseOrderStatus, string> = {
   DRAFT: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600',

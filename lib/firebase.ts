@@ -57,6 +57,7 @@ try {
   storage = getStorage(app);
   functions = getFunctions(app);
   googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
 
   if (USE_EMULATOR) {
     console.log("Connecting to Firebase Emulators...");

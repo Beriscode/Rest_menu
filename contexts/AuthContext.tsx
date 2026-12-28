@@ -5,8 +5,10 @@ import { httpsCallable } from 'firebase/functions';
 import { firestore } from '../services/firestoreService';
 import {
   clearGuestPersona,
+  completeGoogleRedirectSignIn,
   getGuestPersona,
   GuestPersona,
+  isGoogleSignInInProgress,
   sanitizeOrganizationId,
   saveGuestPersona,
   signInAsGuest
@@ -50,6 +52,7 @@ export const clearStoredActiveOrgId = (): void => {
 
 interface AuthError {
   type: 'auth' | 'profile' | 'organization' | 'role';
+  code?: string;
   message: string;
   email?: string | null;
   uid?: string | null;
@@ -158,19 +161,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const claimRole = tokenResult.claims.role ? (String(tokenResult.claims.role).toLowerCase() as Role) : null;
       const claimOrgId = (tokenResult.claims.organizationId as string) || null;
 
-      const userDocData = await firestore.users.getById(firebaseUser.uid);
+      let userDocData: any = null;
+      let userDocError: any = null;
+      try {
+        userDocData = await firestore.users.getById(firebaseUser.uid);
+      } catch (uErr: any) {
+        userDocError = uErr;
+        console.error('[Auth Context] Reading /users/{uid} failed:', uErr);
+      }
 
-      if (!userDocData) {
-        setUser(null);
-        setAuthError({
-          type: 'profile',
-          message: 'No active staff profile found for this account. Please contact your Manager or Owner to provision access.',
+      if (!userDocData && !(claimRole && claimOrgId)) {
+        // Also check whether the user has an active membership even if /users/{uid} is missing
+        let fallbackMembership: any = null;
+        try {
+          const ms = await firestore.memberships.executeQuery({
+            where: [
+              { field: 'userId', operator: '==', value: firebaseUser.uid },
+              { field: 'status', operator: '==', value: 'ACTIVE' }
+            ]
+          });
+          fallbackMembership = ms?.[0] || null;
+        } catch (mErr: any) {
+          console.warn('[Auth Context] Fallback membership lookup failed:', mErr);
+        }
+
+        if (!fallbackMembership) {
+          setUser(null);
+          const errDetail = userDocError
+            ? ` (Firestore read error: ${userDocError?.code || ''} ${userDocError?.message || userDocError})`
+            : '';
+          setAuthError({
+            type: 'profile',
+            code: userDocError?.code || 'PROFILE_MISSING',
+            message: `No active staff profile found at /users/${firebaseUser.uid}, no custom role claim, and no active membership for this account.${errDetail}`,
+            email: firebaseUser.email,
+            uid: firebaseUser.uid,
+            displayName: firebaseUser.displayName
+          });
+          setLoading(false);
+          return;
+        }
+
+        userDocData = {
+          id: firebaseUser.uid,
           email: firebaseUser.email,
-          uid: firebaseUser.uid,
-          displayName: firebaseUser.displayName
-        });
-        setLoading(false);
-        return;
+          displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User',
+          role: fallbackMembership.role,
+          organizationId: fallbackMembership.organizationId,
+          status: fallbackMembership.status || UserStatus.ACTIVE,
+        };
+      } else if (!userDocData && claimRole && claimOrgId) {
+        userDocData = {
+          id: firebaseUser.uid,
+          email: firebaseUser.email,
+          displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User',
+          role: claimRole,
+          organizationId: claimOrgId,
+          status: UserStatus.ACTIVE,
+        };
       }
 
       const data = userDocData as any;
@@ -338,7 +386,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setGuestNotice(null);
     } catch (error: any) {
       console.error("Error loading user profile:", error);
-      setAuthError({ type: 'profile', message: 'Internal system error during profile hydration. Please try again.' });
+      const code = String(error?.code || '');
+      const detail = error?.message || String(error);
+      setAuthError({
+        type: 'profile',
+        code: code || undefined,
+        message: code
+          ? `Profile hydration failed [${code}]: ${detail}`
+          : `Profile hydration failed: ${detail}`,
+        email: firebaseUser?.email || null,
+        uid: firebaseUser?.uid || null,
+        displayName: firebaseUser?.displayName || null
+      });
       userRef.current = null;
       setUser(null);
     } finally {
@@ -431,6 +490,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    // Surface any Google signInWithRedirect failure returned on reload
+    void completeGoogleRedirectSignIn().catch((redirectErr: any) => {
+      console.error('[Auth Context] Google redirect sign-in error:', redirectErr);
+      setAuthError({
+        type: 'auth',
+        code: redirectErr?.code || 'auth/redirect-failed',
+        message: redirectErr?.message || 'Google redirect sign-in failed.',
+      });
+      setLoading(false);
+    });
+
     const unsubscribe = onIdTokenChanged(auth, async (firebaseUser: FirebaseUser | null) => {
       setFireUser(firebaseUser);
       if (firebaseUser) {
@@ -452,6 +522,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await initUser(firebaseUser);
         }
       } else {
+        // Do not auto-re-enter anonymous guest session while a staff Google/email sign-in is replacing it
+        if (isGoogleSignInInProgress()) {
+          userRef.current = null;
+          setUser(null);
+          return;
+        }
         const urlParams = new URLSearchParams(window.location.search);
         const hasQrDeepLink = urlParams.has('item') || urlParams.has('category') || urlParams.has('table') || urlParams.get('view') === 'CUSTOMER';
 

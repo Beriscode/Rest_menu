@@ -16,6 +16,7 @@ import {
   normalizeRoleId,
   type CanonicalPermission
 } from './shared/permissions.ts';
+import { CHAPA_ENABLED, MENU_DIGITALIZATION_ENABLED } from './lib/featureFlags.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1132,6 +1133,12 @@ async function startServer() {
   });
 
   app.post('/api/ai/digitize-menu', async (req: Request, res: Response) => {
+    if (!MENU_DIGITALIZATION_ENABLED) {
+      return res.status(503).json({
+        items: [],
+        error: 'Menu digitization is coming soon and is currently disabled.',
+      });
+    }
     try {
       const authCtx = await requireFirebaseAuth(req);
       const organizationId = sanitizeText(req.body?.organizationId, 128);
@@ -1305,6 +1312,12 @@ async function startServer() {
   // CHAPA SANDBOX & CHECKOUT API
   // ==========================
   app.post('/api/chapa/initialize', async (req: Request, res: Response) => {
+    if (!CHAPA_ENABLED) {
+      return res.status(503).json({
+        success: false,
+        message: 'Online Chapa checkout is currently disabled. Please pay after meal via Cash or Card at the cashier.',
+      });
+    }
     try {
       const authCtx = await requireFirebaseAuth(req);
 
@@ -1545,6 +1558,12 @@ async function startServer() {
   });
 
   app.post('/api/chapa/sandbox/confirm', async (req: Request, res: Response) => {
+    if (!CHAPA_ENABLED) {
+      return res.status(503).json({
+        success: false,
+        message: 'Online Chapa checkout is currently disabled.',
+      });
+    }
     try {
       if (getChapaSecretKey() && process.env.NODE_ENV === 'production') {
         return res.status(403).json({ success: false, message: 'Sandbox confirmation is disabled in live production mode.' });
@@ -1914,6 +1933,72 @@ async function startServer() {
       return res.status(status).json({
         success: false,
         message: err?.message || 'Verification failed.'
+      });
+    }
+  });
+
+  app.post('/api/support-access-log', async (req: Request, res: Response) => {
+    try {
+      const authCtx = await requireFirebaseAuth(req);
+      const organizationId = sanitizeText(req.body?.organizationId, 128);
+      const reason = sanitizeText(req.body?.reason, 400);
+      const ticketRef = sanitizeText(req.body?.ticketRef, 64);
+
+      if (!organizationId || !isValidDocId(organizationId)) {
+        return res.status(400).json({ success: false, error: 'Valid organizationId is required.' });
+      }
+      if (reason.length < 10) {
+        return res.status(400).json({ success: false, error: 'Support reason must be at least 10 characters.' });
+      }
+
+      const resolvedRole = await resolveAuthenticatedRole(authCtx, organizationId);
+      if (resolvedRole !== 'system_admin') {
+        return res.status(403).json({ success: false, error: 'Only system_admin may log support access.' });
+      }
+
+      const adminDb = getAdminFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Admin Firestore is not configured on this server.' });
+      }
+
+      const nowMs = Date.now();
+      const logRef = adminDb.collection('supportAccessLogs').doc();
+      const auditRef = adminDb.collection(`organizations/${organizationId}/auditLogs`).doc();
+      const batch = adminDb.batch();
+      batch.set(logRef, {
+        id: logRef.id,
+        organizationId,
+        actorUid: authCtx.uid,
+        actorEmail: authCtx.decoded?.email || '',
+        actorRole: 'system_admin',
+        reason,
+        ...(ticketRef ? { ticketRef } : {}),
+        createdAt: nowMs,
+        source: 'SERVER_API',
+      });
+      batch.set(auditRef, {
+        id: auditRef.id,
+        organizationId,
+        timestamp: nowMs,
+        userRole: 'system_admin',
+        userIdentifier: authCtx.decoded?.email || authCtx.uid,
+        action: 'SUPPORT_ACCESS_READ_ONLY',
+        targetEntityType: 'Organization',
+        targetEntityId: organizationId,
+        outcome: 'SUCCESS',
+        notes: `${reason}${ticketRef ? ` [Ref: ${ticketRef}]` : ''}`,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: authCtx.uid,
+      });
+      await batch.commit();
+
+      return res.json({ success: true, logId: logRef.id, createdAt: nowMs });
+    } catch (err: any) {
+      const status = err?.statusCode || 500;
+      return res.status(status).json({
+        success: false,
+        error: err?.message || 'Unable to log support access reason.',
       });
     }
   });

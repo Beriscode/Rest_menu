@@ -1,4 +1,4 @@
-import { runTransaction, doc } from 'firebase/firestore';
+import { runTransaction, doc, arrayUnion } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { FirestoreCollections } from './repository';
 import { 
@@ -6,11 +6,13 @@ import {
   InventoryPostingDoc, 
   PaymentDoc,
   OrderStatus, 
+  OrderStatusHistoryEntry,
   InventoryPostingStatus,
   InventoryPostingMovement,
   PaymentStatus
 } from '../types/firestoreSchema';
 import { UnitConversionService } from './unitConversionService';
+import { CHAPA_ENABLED, DEFAULT_BRANCH_ID } from '../lib/featureFlags';
 
 export interface PaymentSettlementDetails {
   paymentMethod?: 'CASH' | 'CARD' | 'TELEBIRR' | 'CHAPA';
@@ -19,6 +21,7 @@ export interface PaymentSettlementDetails {
   channel?: string;
   gateway?: 'CHAPA_API' | 'SANDBOX_SIMULATOR' | 'MANUAL';
   currency?: string;
+  statusHistoryEntry?: OrderStatusHistoryEntry;
 }
 
 export class InventoryPostingError extends Error {
@@ -301,6 +304,10 @@ export class InventoryPostingEngine {
         const isLegacy = hasMissingLegacyData || !hasSnapshots;
         const timestamp = Date.now();
         const resolvedMethod = (paymentDetails?.paymentMethod || order.paymentMethod || 'CASH') as 'CASH' | 'CARD' | 'TELEBIRR' | 'CHAPA';
+        if (!CHAPA_ENABLED && resolvedMethod !== 'CASH' && resolvedMethod !== 'CARD') {
+          throw new InventoryPostingError('Online payment methods are currently disabled. Use CASH or CARD confirmation.');
+        }
+        const resolvedBranchId = String((order as any).branchId || '').trim() || DEFAULT_BRANCH_ID;
         const resolvedTxRef = paymentDetails?.txRef || order.txRef;
         const resolvedProcessorId = paymentDetails?.processorTransactionId || order.processorTransactionId;
         const resolvedChannel = paymentDetails?.channel || order.paymentChannel;
@@ -312,6 +319,7 @@ export class InventoryPostingEngine {
         const paymentRef = doc(db as import('firebase/firestore').Firestore, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.PAYMENTS}`, paymentId);
         const paymentDoc: Partial<PaymentDoc> = {
           organizationId,
+          branchId: resolvedBranchId,
           orderId,
           amount: Number(order.grandTotal || 0),
           currency: resolvedCurrency,
@@ -328,6 +336,13 @@ export class InventoryPostingEngine {
           ...(resolvedProcessorId ? { processorTransactionId: resolvedProcessorId } : {})
         };
 
+        const historyEntry: OrderStatusHistoryEntry = paymentDetails?.statusHistoryEntry || {
+          status: OrderStatus.PAID,
+          at: timestamp,
+          by: performedBy,
+          note: `Payment confirmed (${resolvedMethod})`
+        };
+
         const orderPaymentPatch: Record<string, any> = {
           status: OrderStatus.PAID,
           paymentStatus: PaymentStatus.PAID,
@@ -336,6 +351,7 @@ export class InventoryPostingEngine {
           paidAt: timestamp,
           updatedAt: timestamp,
           updatedBy: performedBy,
+          statusHistory: arrayUnion(historyEntry),
           ...(resolvedTxRef ? { txRef: resolvedTxRef } : {}),
           ...(resolvedProcessorId ? { processorTransactionId: resolvedProcessorId } : {}),
           ...(resolvedChannel ? { paymentChannel: resolvedChannel } : {})

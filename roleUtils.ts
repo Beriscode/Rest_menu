@@ -9,6 +9,11 @@ export const isGuest = (role: Role): boolean =>
 export const isSuperAdmin = (role: Role): boolean =>
   role === 'system_admin';
 
+export const isReadOnlySystemAdmin = (role?: Role | string | null): boolean => {
+  const normalized = String(role || '').trim().toLowerCase();
+  return normalized === 'system_admin' || normalized === 'super_admin';
+};
+
 /**
  * IRSW Authority Node: Role Identity Aliases
  * isSuperAdmin is the authoritative check for kernel-level configuration access.

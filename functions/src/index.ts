@@ -746,3 +746,81 @@ export const updateStaffRole = onCall(async (request) => {
   }
 });
 
+/**
+ * Append-only audit log for system_admin read-only tenant support access.
+ * Writes to top-level `supportAccessLogs` and tenant `organizations/{orgId}/auditLogs`.
+ */
+export const logSupportAccess = onCall({ region: 'us-central1' }, async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+
+  const organizationId = String(request.data?.organizationId || '').trim();
+  const reason = String(request.data?.reason || '').trim();
+  const ticketRef = String(request.data?.ticketRef || '').trim().slice(0, 64);
+
+  if (!organizationId || !/^[a-zA-Z0-9_-]{2,128}$/.test(organizationId)) {
+    throw new HttpsError('invalid-argument', 'Valid organizationId is required.');
+  }
+  if (reason.length < 10 || reason.length > 400) {
+    throw new HttpsError('invalid-argument', 'Support reason must be between 10 and 400 characters.');
+  }
+
+  const db = admin.firestore();
+  const userSnap = await db.doc(`users/${auth.uid}`).get();
+  const userData = userSnap.data() || {};
+  const tokenRole = String(auth.token?.role || '').toLowerCase();
+  const globalRole = String(userData.globalRole || userData.role || '').toLowerCase();
+  const isSystemAdmin =
+    tokenRole === 'system_admin' ||
+    globalRole === 'system_admin' ||
+    auth.token?.system_admin === true;
+
+  if (!isSystemAdmin) {
+    throw new HttpsError('permission-denied', 'Only system_admin accounts can log support access sessions.');
+  }
+
+  const nowMs = Date.now();
+  const supportLogRef = db.collection('supportAccessLogs').doc();
+  const auditRef = db.collection(`organizations/${organizationId}/auditLogs`).doc();
+
+  const batch = db.batch();
+  batch.set(supportLogRef, {
+    id: supportLogRef.id,
+    organizationId,
+    actorUid: auth.uid,
+    actorEmail: auth.token?.email || userData.email || '',
+    actorRole: 'system_admin',
+    reason,
+    ...(ticketRef ? { ticketRef } : {}),
+    createdAt: nowMs,
+    source: 'CALLABLE',
+  });
+
+  batch.set(auditRef, {
+    id: auditRef.id,
+    organizationId,
+    timestamp: nowMs,
+    userRole: 'system_admin',
+    userIdentifier: auth.token?.email || auth.uid,
+    action: 'SUPPORT_ACCESS_READ_ONLY',
+    targetEntityType: 'Organization',
+    targetEntityId: organizationId,
+    outcome: 'SUCCESS',
+    notes: `${reason}${ticketRef ? ` [Ref: ${ticketRef}]` : ''}`,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    createdBy: auth.uid,
+  });
+
+  await batch.commit();
+
+  return {
+    success: true,
+    logId: supportLogRef.id,
+    createdAt: nowMs,
+  };
+});
+
+

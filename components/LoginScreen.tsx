@@ -74,10 +74,14 @@ export const LoginScreen: React.FC = () => {
     setError(null);
     setIsLoading(true);
     try {
-      await signInWithGoogle();
+      const result = await signInWithGoogle();
+      if (result.redirected) {
+        // Browser is redirecting to Google; keep spinner visible
+        return;
+      }
       // Auth context will pick up the change
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.code ? (String(err.message || '').includes(err.code) ? err.message : `[${err.code}] ${err.message}`) : (err?.message || 'Google Sign-In failed.'));
       setIsLoading(false);
     }
   };
@@ -252,8 +256,36 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             {error && (
-              <div className="bg-rose-50 dark:bg-rose-950 border border-rose-400 dark:border-rose-700 p-2.5 rounded-lg text-rose-900 dark:text-rose-100 text-xs font-medium text-center">
-                <i className="fas fa-circle-exclamation me-1.5"></i> {error}
+              <div
+                role="alert"
+                className="bg-rose-50 dark:bg-rose-950 border border-rose-400 dark:border-rose-700 p-2.5 rounded-lg text-rose-900 dark:text-rose-100 text-xs font-medium text-start break-words whitespace-pre-wrap leading-relaxed space-y-2"
+              >
+                <div>
+                  <i className="fas fa-circle-exclamation me-1.5"></i> {error}
+                </div>
+                {error.includes('auth/unauthorized-domain') && typeof window !== 'undefined' && (
+                  <div className="pt-2 border-t border-rose-300/60 dark:border-rose-800/80 space-y-1.5">
+                    <div className="text-[11px] font-semibold">
+                      Add this exact domain in Firebase Console → Authentication → Settings → Authorized domains:
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <code className="flex-1 min-w-0 px-2 py-1 rounded bg-white/80 dark:bg-slate-900/80 border border-rose-300 dark:border-rose-800 font-mono text-[11px] break-all select-all">
+                        {window.location.hostname}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            void navigator.clipboard?.writeText(window.location.hostname);
+                          } catch {}
+                        }}
+                        className="px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

@@ -4,6 +4,8 @@ import { exportTenantRecordsCsv } from './SubscriptionGateViews';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useLanguage } from '../contexts/LanguageContext';
 import { SupportedLanguage, TRANSLATIONS } from '../src/locales';
+import { CHAPA_ENABLED } from '../lib/featureFlags';
+import { DisplayScaleControl, useDisplayScale } from '../contexts/DisplayScaleContext';
 
 interface SettingsHubViewProps {
   user: UserProfile;
@@ -55,6 +57,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   demoSimulator,
 }) => {
   const { language, setLanguage, languages, t } = useLanguage();
+  const { scale } = useDisplayScale();
   const [activeModal, setActiveModal] = useState<LocalModal>(null);
   const [receiptPrefs, setReceiptPrefs] = useState(loadReceiptPrefs);
 
@@ -211,6 +214,21 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
         </div>
         <PWAInstallButton />
       </header>
+
+      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+            <i className="fas fa-text-height text-sm" aria-hidden="true"></i>
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900 dark:text-white">Display Zoom / Text Size</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Current: {scale}% · Native pinch-to-zoom is enabled on all screens.
+            </p>
+          </div>
+        </div>
+        <DisplayScaleControl />
+      </div>
 
       <div className="space-y-2.5">
         {rows.map((row) => (
@@ -478,23 +496,29 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             </header>
             <div className="p-5 space-y-2.5">
               {[
-                { name: t('settings.chapaTitle'), desc: t('settings.chapaDesc'), icon: 'fa-bolt', status: t('common.active') },
-                { name: t('settings.cashTitle'), desc: t('settings.cashDesc'), icon: 'fa-money-bill-wave', status: t('common.active') },
-                { name: t('settings.cardTitle'), desc: t('settings.cardDesc'), icon: 'fa-credit-card', status: t('common.active') },
-                { name: t('settings.telebirrTitle'), desc: t('settings.telebirrDesc'), icon: 'fa-mobile-screen-button', status: t('common.active') },
+                { name: t('settings.chapaTitle'), desc: CHAPA_ENABLED ? t('settings.chapaDesc') : 'Online checkout disabled (Coming soon)', icon: 'fa-bolt', status: CHAPA_ENABLED ? t('common.active') : 'Coming soon', active: CHAPA_ENABLED },
+                { name: t('settings.cashTitle'), desc: t('settings.cashDesc'), icon: 'fa-money-bill-wave', status: t('common.active'), active: true },
+                { name: t('settings.cardTitle'), desc: t('settings.cardDesc'), icon: 'fa-credit-card', status: t('common.active'), active: true },
+                { name: t('settings.telebirrTitle'), desc: CHAPA_ENABLED ? t('settings.telebirrDesc') : 'Online wallet disabled (Coming soon)', icon: 'fa-mobile-screen-button', status: CHAPA_ENABLED ? t('common.active') : 'Coming soon', active: CHAPA_ENABLED },
               ].map((m) => (
                 <div
                   key={m.name}
-                  className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center gap-3"
+                  className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3"
                 >
-                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
-                    <i className={`fas ${m.icon} text-xs`}></i>
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+                      <i className={`fas ${m.icon} text-xs`}></i>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{m.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{m.desc}</p>
+                    </div>
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{m.name}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{m.desc}</p>
-                  </div>
-                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                    m.active
+                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+                      : 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60'
+                  }`}>
                     {m.status}
                   </span>
                 </div>

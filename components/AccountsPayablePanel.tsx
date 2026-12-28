@@ -21,8 +21,8 @@ interface AccountsPayablePanelProps {
   mockMode?: boolean;
 }
 
-const MANAGER_ROLES = ['system_admin', 'owner', 'manager'];
-const OWNER_ROLES = ['system_admin', 'owner'];
+const MANAGER_ROLES = ['owner', 'manager'];
+const OWNER_ROLES = ['owner'];
 
 const INVOICE_BADGE_MAP: Record<SupplierInvoiceStatus, string> = {
   DRAFT: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600',

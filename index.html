@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -94,6 +94,13 @@
           document.documentElement.lang = savedLang;
           document.documentElement.dir = savedLang === 'ar' ? 'rtl' : 'ltr';
         } catch(e) {}
+        try {
+          var savedScale = localStorage.getItem('irsw_ui_scale');
+          if (savedScale === '115' || savedScale === '130') {
+            document.documentElement.style.fontSize = savedScale + '%';
+            document.documentElement.dataset.uiScale = savedScale;
+          }
+        } catch(e) {}
         window.global = window.global || window;
       })();
     </script>
@@ -101,7 +108,6 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
       html {
-        touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
       }
       ::-webkit-scrollbar {
@@ -119,12 +125,9 @@
         background: rgba(96, 165, 250, 0.3);
       }
       body {
-        overscroll-behavior-y: none;
         -webkit-font-smoothing: antialiased;
         background-color: #f4f6f9;
-        overflow: hidden;
-        height: 100vh;
-        height: -webkit-fill-available;
+        min-height: 100dvh;
       }
       .dark body {
         background-color: #0b1120;

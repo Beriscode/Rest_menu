@@ -60,12 +60,13 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
       'match /tasks/{taskId}',
       'match /shifts/{shiftId}',
       'isValidGuestOrderCreate',
-      'isValidGuestOrderPaymentUpdate',
       'isValidShiftWrite',
     ];
     for (const pattern of requiredMatches) {
       expect(rules).toContain(pattern);
     }
+    expect(rules).toContain("data.paymentTiming == 'PAY_AFTER'");
+    expect(rules).toContain("request.resource.data.method in ['CASH', 'CARD']");
     expect(rules).toContain('allow update, delete: if false;');
   });
 

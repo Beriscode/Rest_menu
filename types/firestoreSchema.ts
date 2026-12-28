@@ -414,6 +414,22 @@ export interface OrderDoc extends BaseDocument {
   inventoryPostingStatus?: InventoryPostingStatus;
   inventoryPostingId?: string;
   inventoryPostedAt?: number;
+
+  // Additive schema alignment fields
+  paymentTiming?: PaymentTiming;
+  idempotencyKey?: string;
+  sessionId?: string;
+  statusHistory?: OrderStatusHistoryEntry[];
+}
+
+export type PaymentTiming = 'PAY_NOW' | 'PAY_AFTER';
+
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus | string;
+  at: number;
+  by: string;
+  role?: string;
+  note?: string;
 }
 
 export interface PaymentDoc extends BaseDocument {
@@ -696,3 +712,55 @@ export interface SubscriptionDoc extends BaseDocument {
   channel?: string | null;
   provider?: 'CHAPA' | 'SANDBOX';
 }
+
+export interface GuestSessionDoc extends BaseDocument {
+  branchId: string;
+  tableId?: string;
+  authUid: string;
+  guestName?: string;
+  status: 'OPEN' | 'CLOSED' | 'CLEARED';
+  clearedAt?: number | null;
+}
+
+export interface SupportAccessLogDoc {
+  id: string;
+  organizationId: string;
+  actorUid: string;
+  actorEmail?: string;
+  actorRole: string;
+  reason: string;
+  ticketRef?: string;
+  createdAt: number;
+  source?: 'CALLABLE' | 'SERVER_API';
+}
+
+export interface RatingDoc extends BaseDocument {
+  branchId: string;
+  orderId?: string;
+  tableId?: string;
+  sessionId?: string;
+  stars: number;
+  comment?: string;
+}
+
+export interface ComplaintDoc extends BaseDocument {
+  branchId: string;
+  orderId?: string;
+  tableId?: string;
+  sessionId?: string;
+  subject: string;
+  description: string;
+  status: 'OPEN' | 'IN_REVIEW' | 'RESOLVED';
+}
+
+export interface PromotionDoc extends BaseDocument {
+  branchId: string;
+  title: string;
+  description?: string;
+  discountPercent?: number;
+  discountAmount?: number;
+  active: boolean;
+  startsAt?: number;
+  endsAt?: number;
+}
+
