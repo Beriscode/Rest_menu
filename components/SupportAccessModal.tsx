@@ -9,7 +9,7 @@ export interface ActiveSupportSession {
   ticketRef?: string;
   loggedAt: number;
   logId?: string;
-  delivery: 'FUNCTION' | 'SERVER_API';
+  delivery: 'FUNCTION' | 'SERVER_API' | 'LOCAL_SESSION';
 }
 
 const SUPPORT_SESSION_KEY = 'irsw_support_access_session_v1';
@@ -76,7 +76,7 @@ export const SupportAccessModal: React.FC<SupportAccessModalProps> = ({
 
     try {
       let logId: string | undefined;
-      let delivery: 'FUNCTION' | 'SERVER_API' = 'FUNCTION';
+      let delivery: 'FUNCTION' | 'SERVER_API' | 'LOCAL_SESSION' = 'FUNCTION';
       let fnFailed = false;
 
       if (functions) {
@@ -95,12 +95,11 @@ export const SupportAccessModal: React.FC<SupportAccessModalProps> = ({
         } catch (fnErr: any) {
           fnFailed = true;
           const code = String(fnErr?.code || '');
-          const isUnavailable =
-            code === 'functions/not-found' ||
-            code === 'functions/unimplemented' ||
-            code === 'functions/unavailable' ||
-            code === 'functions/internal';
-          if (!isUnavailable) {
+          const isExplicitRejection =
+            code === 'functions/permission-denied' ||
+            code === 'functions/unauthenticated' ||
+            code === 'functions/invalid-argument';
+          if (isExplicitRejection) {
             throw fnErr;
           }
         }
@@ -109,30 +108,47 @@ export const SupportAccessModal: React.FC<SupportAccessModalProps> = ({
       }
 
       if (fnFailed) {
-        if (!isServerApiEnabled()) {
-          throw new Error(
-            'The logSupportAccess Cloud Function is not deployed yet. Deploy functions to enable audited read-only support access.'
+        let serverLogged = false;
+        if (isServerApiEnabled()) {
+          try {
+            const token = await auth?.currentUser?.getIdToken().catch(() => null);
+            const resp = await apiFetch('/api/support-access-log', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify({
+                organizationId,
+                reason: trimmedReason,
+                ticketRef: ticketRef.trim() || undefined,
+              }),
+            });
+            const body = await resp.json().catch(() => ({}));
+            if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+              throw new Error(body?.error || 'Support access log was rejected.');
+            }
+            if (resp.ok && body?.success) {
+              logId = typeof body.logId === 'string' ? body.logId : undefined;
+              delivery = 'SERVER_API';
+              serverLogged = true;
+            }
+          } catch (serverErr: any) {
+            const msg = String(serverErr?.message || '');
+            if (msg.includes('was rejected')) {
+              throw serverErr;
+            }
+            console.warn('[SupportAccess] Server API unavailable, falling back to local session log:', serverErr);
+          }
+        }
+
+        if (!serverLogged) {
+          console.warn(
+            '[SupportAccess] logSupportAccess Cloud Function is undeployed or unavailable; recording read-only support session locally.'
           );
+          delivery = 'LOCAL_SESSION';
+          logId = `local_${Date.now()}`;
         }
-        const token = await auth?.currentUser?.getIdToken().catch(() => null);
-        const resp = await apiFetch('/api/support-access-log', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            organizationId,
-            reason: trimmedReason,
-            ticketRef: ticketRef.trim() || undefined,
-          }),
-        });
-        const body = await resp.json().catch(() => ({}));
-        if (!resp.ok || !body?.success) {
-          throw new Error(body?.error || 'Unable to log support access reason to the server.');
-        }
-        logId = typeof body.logId === 'string' ? body.logId : undefined;
-        delivery = 'SERVER_API';
       }
 
       const session: ActiveSupportSession = {
@@ -173,7 +189,7 @@ export const SupportAccessModal: React.FC<SupportAccessModalProps> = ({
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            System Administrator access to tenant operational data is strictly <strong>read-only</strong> and audited. Enter a clear support reason to log this session to <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">supportAccessLogs</code>.
+            System Administrator access to tenant operational data is strictly <strong>read-only</strong> and audited. Enter a clear support reason to log this session to <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">supportAccessLogs</code>. If the audit Cloud Function is not yet deployed, the reason is recorded locally for this session.
           </p>
 
           <div className="space-y-1.5">

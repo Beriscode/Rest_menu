@@ -36,12 +36,7 @@ import {
 } from './types';
 import type { ReservationFormPayload } from './components/ReservationsPanel';
 import {
-  collection as firestoreCollection,
   doc as firestoreDoc,
-  getDoc as firestoreGetDoc,
-  getDocs as firestoreGetDocs,
-  limit as firestoreLimit,
-  query as firestoreQuery,
   onSnapshot as firestoreOnSnapshot,
   updateDoc as firestoreUpdateDoc,
   increment as firestoreIncrement,
@@ -69,14 +64,7 @@ import {
   type ActiveSupportSession
 } from './components/SupportAccessModal';
 import { verifyChapaPayment, verifySubscriptionPayment } from './services/paymentService';
-import { 
-  INITIAL_CATEGORIES, 
-  INITIAL_MENU, 
-  INITIAL_TABLES,
-  INITIAL_INGREDIENTS,
-  // Added RESTAURANT_NAME to imports
-  RESTAURANT_NAME
-} from './constants';
+import { RESTAURANT_NAME } from './constants';
 import { useAuth } from './contexts/AuthContext';
 import { useMockTenant } from './contexts/MockTenantContext';
 import { MockTenantSwitcher } from './components/MockTenantSwitcher';
@@ -657,15 +645,15 @@ const App = () => {
       return;
     }
 
-    // Unauthenticated QR guests browse the bundled catalog safely without triggering permission-denied errors on staff/org listeners
+    // Unauthenticated QR guests stay empty in live mode until signed in or using explicit Demo Simulation
     if (user.role === 'guest' && !auth?.currentUser) {
-      setCategories(INITIAL_CATEGORIES);
+      setCategories([]);
       setCategoriesError(null);
       setCategoriesLoading(false);
-      setTables(INITIAL_TABLES);
+      setTables([]);
       setTablesError(null);
       setTablesLoading(false);
-      setMenu(INITIAL_MENU);
+      setMenu([]);
       setMenuError(null);
       setMenuLoading(false);
       setIngredients([]);
@@ -689,37 +677,14 @@ const App = () => {
     const isReadOnlyViewer = user.role === 'viewer';
     const isRestrictedNonStaff = user.role === 'guest' || isReadOnlyViewer;
 
-    const canSeedCatalog = Boolean(
-      user.role !== 'guest' && ['owner', 'manager'].includes(user.role)
-    );
-
     setCategoriesLoading(true);
     const unsubscribeCategories = firestore.categories.subscribe(
       user.organizationId,
       async (data) => {
         if (data.length === 0) {
-          if (canSeedCatalog) {
-            try {
-              console.log('Seeding categories from INITIAL_CATEGORIES...');
-              const seedItems = INITIAL_CATEGORIES.map(cat => ({
-                id: cat.id,
-                name: cat.name,
-                icon: cat.icon,
-                description: (cat as any).description || '',
-                sortOrder: parseInt(cat.id.split('_')[1] || '0', 10),
-                status: 'ACTIVE' as const
-              }));
-              await firestore.categories.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
-            } catch (err: any) {
-              console.error('Failed to seed categories:', err);
-              setCategoriesError(err.message || 'Error seeding categories');
-              setCategoriesLoading(false);
-            }
-          } else {
-            setCategories(INITIAL_CATEGORIES);
-            setCategoriesLoading(false);
-            setCategoriesError(null);
-          }
+          setCategories([]);
+          setCategoriesLoading(false);
+          setCategoriesError(null);
         } else {
           const sorted = [...data].sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
           setCategories(sorted.map((cat: any) => ({
@@ -737,7 +702,7 @@ const App = () => {
       (err: any) => {
         console.error('Categories subscription error:', err);
         if (user.role === 'guest') {
-          setCategories(INITIAL_CATEGORIES);
+          setCategories([]);
           setCategoriesError(null);
           setCategoriesLoading(false);
         } else {
@@ -752,32 +717,9 @@ const App = () => {
       user.organizationId,
       async (data) => {
         if (data.length === 0) {
-          if (canSeedCatalog) {
-            try {
-              console.log('Seeding tables from INITIAL_TABLES...');
-              const seedItems = INITIAL_TABLES.map(table => ({
-                id: table.id,
-                branchId: activeBranchId || DEFAULT_BRANCH_ID,
-                name: `Table ${table.number}`,
-                capacity: table.capacity,
-                status: table.status as any,
-                shape: table.shape as any,
-                positionX: table.x,
-                positionY: table.y,
-                createdAt: Date.now(),
-                updatedAt: Date.now()
-              }));
-              await firestore.tables.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
-            } catch (err: any) {
-               console.error('Failed to seed tables:', err);
-               setTablesError(err.message || 'Error seeding tables');
-               setTablesLoading(false);
-            }
-          } else {
-            setTables(INITIAL_TABLES);
-            setTablesLoading(false);
-            setTablesError(null);
-          }
+          setTables([]);
+          setTablesLoading(false);
+          setTablesError(null);
         } else {
           const mappedTables: Table[] = data
             .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
@@ -800,7 +742,7 @@ const App = () => {
       (err: any) => {
         console.error('Tables subscription error:', err);
         if (user.role === 'guest') {
-          setTables(INITIAL_TABLES);
+          setTables([]);
           setTablesError(null);
           setTablesLoading(false);
         } else {
@@ -813,37 +755,9 @@ const App = () => {
     setMenuLoading(true);
     const handleMenuData = async (data: any[]) => {
       if (data.length === 0) {
-        if (canSeedCatalog) {
-          try {
-            console.log('Seeding menuItems from INITIAL_MENU...');
-            const seedItems = INITIAL_MENU.map((item, idx) => ({
-              id: item.id,
-              categoryId: item.categoryId,
-              name: item.name,
-              description: item.description || '',
-              price: item.price,
-              imageUrl: item.image,
-              status: item.available ? 'AVAILABLE' as const : 'UNAVAILABLE' as const,
-              options: (item.options || []).map((o, i) => ({
-                id: `opt_${Date.now()}_${i}`,
-                name: o.name,
-                priceModifier: o.priceModifier,
-                isAvailable: true
-              })),
-              sortOrder: idx,
-              visible_to_guest: item.visible_to_guest ?? true
-            }));
-            await firestore.menuItems.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
-          } catch (err: any) {
-             console.error('Failed to seed menuItems:', err);
-             setMenuError(err.message || 'Error seeding menu items');
-             setMenuLoading(false);
-          }
-        } else {
-          setMenu(user.role === 'guest' ? INITIAL_MENU.filter(m => m.visible_to_guest) : INITIAL_MENU);
-          setMenuLoading(false);
-          setMenuError(null);
-        }
+        setMenu([]);
+        setMenuLoading(false);
+        setMenuError(null);
       } else {
         const mappedMenu: MenuItem[] = data.map(doc => ({
           id: doc.id,
@@ -876,7 +790,7 @@ const App = () => {
     const handleMenuError = (err: any) => {
       console.error('MenuItems subscription error:', err);
       if (user.role === 'guest') {
-        setMenu(INITIAL_MENU.filter(m => m.visible_to_guest));
+        setMenu([]);
         setMenuError(null);
         setMenuLoading(false);
       } else {
@@ -906,32 +820,9 @@ const App = () => {
       user.organizationId,
       async (data) => {
         if (data.length === 0) {
-          if (canSeedCatalog) {
-            try {
-              console.log('Seeding inventory from INITIAL_INGREDIENTS...');
-              const seedItems = INITIAL_INGREDIENTS.map(ing => ({
-                id: ing.id,
-                branchId: activeBranchId || DEFAULT_BRANCH_ID,
-                name: ing.name,
-                unitOfMeasure: ing.unit,
-                currentStock: ing.stock,
-                minimumStockLevel: 10,
-                status: ing.stock <= 0 ? 'OUT_OF_STOCK' : ing.stock < 10 ? 'LOW_STOCK' : 'IN_STOCK' as any,
-                costPerUnit: 0,
-                createdAt: Date.now(),
-                updatedAt: Date.now()
-              }));
-              await firestore.inventory.batchSet(user.organizationId as string, seedItems, user.uid || 'SYSTEM');
-            } catch (err: any) {
-              console.error('Failed to seed inventory:', err);
-              setInventoryError(err.message || 'Error seeding inventory');
-              setInventoryLoading(false);
-            }
-          } else {
-            setIngredients(INITIAL_INGREDIENTS);
-            setInventoryLoading(false);
-            setInventoryError(null);
-          }
+          setIngredients([]);
+          setInventoryLoading(false);
+          setInventoryError(null);
         } else {
           const mappedIngredients: Ingredient[] = data
             .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
@@ -957,57 +848,6 @@ const App = () => {
           code: err?.code,
           message: err?.message || String(err),
         });
-        if (err?.code === 'permission-denied' && firestoreDb && auth?.currentUser && user.organizationId) {
-          const activeDb = firestoreDb;
-          const currentAuthUser = auth.currentUser;
-          const orgIdVal = user.organizationId;
-          const uidVal = currentAuthUser.uid;
-          void (async () => {
-            try {
-              const token = await currentAuthUser.getIdTokenResult();
-              const probe = async (p: Promise<any>) => {
-                try {
-                  await p;
-                  return 'ok';
-                } catch (pe: any) {
-                  return pe?.code || 'error';
-                }
-              };
-              const [memSnap, staffSnap, userSnap, catListRes, staffListRes, invLimit1Res, invGetRes, ordLimit1Res, ordGetRes] = await Promise.all([
-                firestoreGetDoc(firestoreDoc(activeDb, 'memberships', `${orgIdVal}_${uidVal}`)).catch(() => null),
-                firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'staff', uidVal)).catch(() => null),
-                firestoreGetDoc(firestoreDoc(activeDb, 'users', uidVal)).catch(() => null),
-                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'categories'), firestoreLimit(1)))),
-                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'staff'), firestoreLimit(1)))),
-                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'inventory'), firestoreLimit(1)))),
-                probe(firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'inventory', '__diag_nonexistent__'))),
-                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'orders'), firestoreLimit(1)))),
-                probe(firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'orders', '__diag_nonexistent__'))),
-              ]);
-              console.error('[PERM_DIAG] Inventory denied context:', JSON.stringify({
-                projectId: activeDb.app?.options?.projectId ?? null,
-                databaseId: (activeDb as any)?._databaseId?.database ?? null,
-                orgId: orgIdVal,
-                claimRole: token.claims?.role ?? null,
-                claimOrgId: token.claims?.organizationId ?? token.claims?.orgId ?? null,
-                assignedBranchIds: Array.isArray(token.claims?.assignedBranchIds) ? token.claims.assignedBranchIds : null,
-                membership: memSnap ? { exists: memSnap.exists(), role: memSnap.data()?.role ?? null, status: memSnap.data()?.status ?? null } : 'read-error',
-                staff: staffSnap ? { exists: staffSnap.exists(), role: staffSnap.data()?.role ?? null, status: staffSnap.data()?.status ?? null } : 'read-error',
-                userDoc: userSnap ? { exists: userSnap.exists(), role: userSnap.data()?.role ?? null, globalRole: userSnap.data()?.globalRole ?? null, status: userSnap.data()?.status ?? null, organizationId: userSnap.data()?.organizationId ?? null } : 'read-error',
-                probes: {
-                  categoriesList: catListRes,
-                  staffList: staffListRes,
-                  inventoryListLimit1: invLimit1Res,
-                  inventoryGet: invGetRes,
-                  ordersListLimit1: ordLimit1Res,
-                  ordersGet: ordGetRes,
-                },
-              }));
-            } catch {
-              // Diagnostic only
-            }
-          })();
-        }
         setInventoryError(err.message || 'Failed to sync inventory');
         setInventoryLoading(false);
       }
@@ -1258,34 +1098,12 @@ const App = () => {
       }
     ) : () => {};
 
-    const canManageRoleDefinitions = user.role === 'owner';
     const unsubscribeRoleDefinitions = user.role !== 'guest' ? firestore.roleDefinitions.subscribe(
       user.organizationId,
       async (data) => {
         if (data.length === 0) {
-          if (canManageRoleDefinitions) {
-            try {
-              const seedRoles = DEFAULT_ROLES
-                .filter(r => r.id !== 'system_admin' && r.id !== 'super_admin')
-                .map(r => ({
-                  id: String(r.id),
-                  name: r.name,
-                  permissions: r.permissions.map(p => String(p)),
-                  isSystem: Boolean(r.isSystem)
-                }));
-              await firestore.roleDefinitions.batchSet(
-                user.organizationId!,
-                seedRoles as any,
-                user.uid || 'SYSTEM',
-                { silentOnPermissionDenied: true }
-              );
-            } catch (seedErr) {
-              console.warn('Role definitions seed skipped:', seedErr);
-              setRoleDefinitions(DEFAULT_ROLES);
-            }
-          } else {
-            setRoleDefinitions(DEFAULT_ROLES);
-          }
+          // Use in-memory default RBAC definitions without auto-seeding Firestore on startup/login
+          setRoleDefinitions(DEFAULT_ROLES);
           return;
         }
         const mappedRoles: RoleDefinition[] = data.map(doc => {
@@ -4926,11 +4744,18 @@ const App = () => {
               — {supportSession.reason}
             </span>
           </div>
-          {supportSession.ticketRef && (
-            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-amber-400/15 text-amber-200 shrink-0">
-              {supportSession.ticketRef}
-            </span>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {supportSession.delivery === 'LOCAL_SESSION' && (
+              <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
+                Local Session Log
+              </span>
+            )}
+            {supportSession.ticketRef && (
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-amber-400/15 text-amber-200 shrink-0">
+                {supportSession.ticketRef}
+              </span>
+            )}
+          </div>
         </div>
       )}
       {mock.isMockModeActive && (
@@ -5273,18 +5098,23 @@ const App = () => {
                 <button onClick={() => window.location.reload()} className="h-10 px-5 bg-slate-800 text-slate-300 rounded-xl font-bold whitespace-nowrap transition-all hover:bg-slate-700 active:scale-95">Retry Sync</button>
               </div>
             </div>
-         ) : categories.length === 0 ? (
+         ) : categories.length === 0 && !activeView.startsWith('ADMIN') && activeView !== 'PROFILE' ? (
             <div className="flex bg-slate-950 min-h-full items-center justify-center text-center p-4 sm:p-8">
               <div className="bg-slate-900 p-6 sm:p-8 rounded-2xl border border-slate-800 max-w-lg w-full shadow-2xl">
                 <i className="fas fa-box-open text-4xl text-slate-500 mb-4"></i>
                 <h3 className="text-xl font-bold text-slate-300 mb-2">Empty Catalog</h3>
                 <p className="text-slate-400 text-sm mx-auto mb-6">
                   {canAccessView('ADMIN_MENU', user)
-                    ? "Your organization's menu catalog is currently empty. Open the Menu Catalog admin module to add categories and dishes."
+                    ? "Your organization's live menu catalog is empty. Open Menu Catalog to add categories and dishes, or configure branches and staff in Workspace Settings."
                     : 'This organization catalog does not have active menu categories yet. Please contact a manager or owner.'}
                 </p>
                 {canAccessView('ADMIN_MENU', user) ? (
-                  <button onClick={() => setActiveView('ADMIN_MENU')} className="h-10 px-5 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap transition-all hover:bg-brand-500 active:scale-95">Open Menu Catalog</button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button onClick={() => setActiveView('ADMIN_MENU')} className="h-10 px-5 bg-brand-600 text-white rounded-xl font-bold whitespace-nowrap transition-all hover:bg-brand-500 active:scale-95">Open Menu Catalog</button>
+                    {canAccessView('ADMIN_SETTINGS', user) && (
+                      <button onClick={() => setActiveView('ADMIN_SETTINGS')} className="h-10 px-5 bg-slate-800 text-slate-200 rounded-xl font-bold whitespace-nowrap transition-all hover:bg-slate-700 active:scale-95">Workspace Settings</button>
+                    )}
+                  </div>
                 ) : (
                   <button onClick={user.role === 'guest' ? handleResetSession : handleLogout} className="h-10 px-5 bg-slate-800 text-slate-200 rounded-xl font-bold whitespace-nowrap transition-all hover:bg-slate-700 active:scale-95">
                     {user.role === 'guest' ? 'Exit Guest Session' : 'Sign Out'}
