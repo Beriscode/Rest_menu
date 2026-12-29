@@ -36,7 +36,12 @@ import {
 } from './types';
 import type { ReservationFormPayload } from './components/ReservationsPanel';
 import {
+  collection as firestoreCollection,
   doc as firestoreDoc,
+  getDoc as firestoreGetDoc,
+  getDocs as firestoreGetDocs,
+  limit as firestoreLimit,
+  query as firestoreQuery,
   onSnapshot as firestoreOnSnapshot,
   updateDoc as firestoreUpdateDoc,
   increment as firestoreIncrement,
@@ -943,7 +948,66 @@ const App = () => {
         }
       },
       (err: any) => {
-        console.error('Inventory subscription error:', err);
+        console.error('Inventory subscription error:', {
+          path: `organizations/${user.organizationId}/inventory`,
+          organizationId: user.organizationId,
+          role: user.role,
+          uid: user.uid,
+          branchId: activeBranchId,
+          code: err?.code,
+          message: err?.message || String(err),
+        });
+        if (err?.code === 'permission-denied' && firestoreDb && auth?.currentUser && user.organizationId) {
+          const activeDb = firestoreDb;
+          const currentAuthUser = auth.currentUser;
+          const orgIdVal = user.organizationId;
+          const uidVal = currentAuthUser.uid;
+          void (async () => {
+            try {
+              const token = await currentAuthUser.getIdTokenResult();
+              const probe = async (p: Promise<any>) => {
+                try {
+                  await p;
+                  return 'ok';
+                } catch (pe: any) {
+                  return pe?.code || 'error';
+                }
+              };
+              const [memSnap, staffSnap, userSnap, catListRes, staffListRes, invLimit1Res, invGetRes, ordLimit1Res, ordGetRes] = await Promise.all([
+                firestoreGetDoc(firestoreDoc(activeDb, 'memberships', `${orgIdVal}_${uidVal}`)).catch(() => null),
+                firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'staff', uidVal)).catch(() => null),
+                firestoreGetDoc(firestoreDoc(activeDb, 'users', uidVal)).catch(() => null),
+                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'categories'), firestoreLimit(1)))),
+                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'staff'), firestoreLimit(1)))),
+                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'inventory'), firestoreLimit(1)))),
+                probe(firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'inventory', '__diag_nonexistent__'))),
+                probe(firestoreGetDocs(firestoreQuery(firestoreCollection(activeDb, 'organizations', orgIdVal, 'orders'), firestoreLimit(1)))),
+                probe(firestoreGetDoc(firestoreDoc(activeDb, 'organizations', orgIdVal, 'orders', '__diag_nonexistent__'))),
+              ]);
+              console.error('[PERM_DIAG] Inventory denied context:', JSON.stringify({
+                projectId: activeDb.app?.options?.projectId ?? null,
+                databaseId: (activeDb as any)?._databaseId?.database ?? null,
+                orgId: orgIdVal,
+                claimRole: token.claims?.role ?? null,
+                claimOrgId: token.claims?.organizationId ?? token.claims?.orgId ?? null,
+                assignedBranchIds: Array.isArray(token.claims?.assignedBranchIds) ? token.claims.assignedBranchIds : null,
+                membership: memSnap ? { exists: memSnap.exists(), role: memSnap.data()?.role ?? null, status: memSnap.data()?.status ?? null } : 'read-error',
+                staff: staffSnap ? { exists: staffSnap.exists(), role: staffSnap.data()?.role ?? null, status: staffSnap.data()?.status ?? null } : 'read-error',
+                userDoc: userSnap ? { exists: userSnap.exists(), role: userSnap.data()?.role ?? null, globalRole: userSnap.data()?.globalRole ?? null, status: userSnap.data()?.status ?? null, organizationId: userSnap.data()?.organizationId ?? null } : 'read-error',
+                probes: {
+                  categoriesList: catListRes,
+                  staffList: staffListRes,
+                  inventoryListLimit1: invLimit1Res,
+                  inventoryGet: invGetRes,
+                  ordersListLimit1: ordLimit1Res,
+                  ordersGet: ordGetRes,
+                },
+              }));
+            } catch {
+              // Diagnostic only
+            }
+          })();
+        }
         setInventoryError(err.message || 'Failed to sync inventory');
         setInventoryLoading(false);
       }
@@ -1022,7 +1086,15 @@ const App = () => {
         setOrdersLoading(false);
         setOrdersError(null);
       } else {
-        console.error('Orders subscription error:', err);
+        console.error('Orders subscription error:', {
+          path: `organizations/${user.organizationId}/orders`,
+          organizationId: user.organizationId,
+          role: user.role,
+          uid: user.uid,
+          branchId: activeBranchId,
+          code: err?.code,
+          message: err?.message || String(err),
+        });
         setOrdersError(err.message || 'Failed to sync active orders');
         setOrdersLoading(false);
       }
@@ -1173,25 +1245,34 @@ const App = () => {
         setStaffError(null);
       },
       (err: any) => {
-        console.error('Staff subscription error:', err);
+        console.error('Staff subscription error:', {
+          path: `organizations/${user.organizationId}/staff`,
+          organizationId: user.organizationId,
+          role: user.role,
+          uid: user.uid,
+          code: err?.code,
+          message: err?.message || String(err),
+        });
         setStaffError(err.message || 'Failed to sync staff');
         setStaffLoading(false);
       }
     ) : () => {};
 
-    const canManageRoleDefinitions = user.role === 'owner' || user.role === 'system_admin';
+    const canManageRoleDefinitions = user.role === 'owner';
     const unsubscribeRoleDefinitions = user.role !== 'guest' ? firestore.roleDefinitions.subscribe(
       user.organizationId,
       async (data) => {
         if (data.length === 0) {
           if (canManageRoleDefinitions) {
             try {
-              const seedRoles = DEFAULT_ROLES.map(r => ({
-                id: String(r.id),
-                name: r.name,
-                permissions: r.permissions.map(p => String(p)),
-                isSystem: Boolean(r.isSystem)
-              }));
+              const seedRoles = DEFAULT_ROLES
+                .filter(r => r.id !== 'system_admin' && r.id !== 'super_admin')
+                .map(r => ({
+                  id: String(r.id),
+                  name: r.name,
+                  permissions: r.permissions.map(p => String(p)),
+                  isSystem: Boolean(r.isSystem)
+                }));
               await firestore.roleDefinitions.batchSet(
                 user.organizationId!,
                 seedRoles as any,

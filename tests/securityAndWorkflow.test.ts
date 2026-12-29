@@ -246,15 +246,18 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
     expect(rulesSrc).toContain("resource.data.get('paymentStatus', '') == 'PAID'");
     expect(rulesSrc).toContain("resource.data.get('customerId', '') == request.auth.uid");
 
-    // Case-insensitive status helper (fails closed on non-string values)
+    // Case-insensitive & trimmed status/role helpers (fail closed on non-string or blank values)
     expect(rulesSrc).toContain('function isStatusActive(statusVal)');
-    expect(rulesSrc).toContain("statusVal.lower() == 'active'");
+    expect(rulesSrc).toContain("statusVal.trim().lower() == 'active'");
+    expect(rulesSrc).toContain('function normalizeRole(roleVal)');
+    expect(rulesSrc).toContain("roleVal.trim().size() > 0 ? roleVal.trim().lower() : null");
+    expect(rulesSrc).toContain('!(request.auth.token.assignedBranchIds is list)');
 
     // Field alignment (organizationId vs orgId) without cross-tenant leakage
     expect(rulesSrc).toContain("userDocData().get('organizationId', null) == orgId");
     expect(rulesSrc).toContain("userDocData().get('orgId', null) == orgId");
-    expect(rulesSrc).toContain("getClaimOrgId() == orgId && getClaimRole() != null");
-    expect(rulesSrc).toContain("isUserAssignedToOrg(orgId) && userDocData().get('role', null) != null");
+    expect(rulesSrc).toContain("getClaimOrgId() == orgId && normalizeRole(getClaimRole()) != null");
+    expect(rulesSrc).toContain("isUserAssignedToOrg(orgId) && normalizeRole(userDocData().get('role', null)) != null");
 
     // Staff -> membership -> claim -> user fallback chain
     expect(rulesSrc).toContain('function staffRole(orgId)');
@@ -262,6 +265,23 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
     expect(rulesSrc).toContain("isSuperAdmin() || isOrgManager(orgId)");
     expect(rulesSrc).toContain("data.paymentTiming == 'PAY_AFTER'");
     expect(rulesSrc).toContain("request.resource.data.method in ['CASH', 'CARD']");
+
+    // Owner read/list rules short-circuit before resource.data/hasBranchAccess evaluation for unfiltered list queries
+    const inventoryBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /inventory/{itemId}'),
+      rulesSrc.indexOf('match /tables/{tableId}')
+    );
+    const ordersBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /orders/{orderId}'),
+      rulesSrc.indexOf('match /payments/{paymentId}')
+    );
+    const paymentsBlock = rulesSrc.slice(
+      rulesSrc.indexOf('match /payments/{paymentId}'),
+      rulesSrc.indexOf('match /auditLogs/{logId}')
+    );
+    expect(inventoryBlock).toContain('isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId)');
+    expect(ordersBlock).toMatch(/isSuperAdmin\(\) \|\|\s+isOrgOwner\(orgId\) \|\|/);
+    expect(paymentsBlock).toContain('isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId)');
   });
 
   test('subscriptionRequests & organizations/{orgId}.subscription enforce strict owner vs system_admin separation', () => {
@@ -273,7 +293,7 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
 
     // 1. Owner verified via memberships/{orgId}_{uid} with role == 'owner' & ACTIVE status can create PENDING request for their own org
     expect(rulesSrc).toContain('function isVerifiedMembershipOwner(orgId)');
-    expect(rulesSrc).toContain("membershipDocData(orgId).get('role', '').lower() == 'owner'");
+    expect(rulesSrc).toContain("normalizeRole(membershipDocData(orgId).get('role', null)) == 'owner'");
     expect(rulesSrc).toContain("data.status == 'PENDING'");
     expect(rulesSrc).toContain('data.requestedBy == request.auth.uid');
     expect(rulesSrc).toContain('isVerifiedMembershipOwner(request.resource.data.get(\'organizationId\', \'\'))');
@@ -305,6 +325,7 @@ describe('IRSW Architecture, Security & Shift Workflow Verification', () => {
       rulesSrc.indexOf('match /orders/{orderId}'),
       rulesSrc.indexOf('match /payments/{paymentId}')
     );
+    expect(staffBlock).toContain('allow list: if isAuthenticated() && isValidId(orgId) && (');
     expect(staffBlock).toContain('!isSuperAdmin()');
     expect(ordersBlock).toContain('!isSuperAdmin()');
   });

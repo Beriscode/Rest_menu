@@ -159,8 +159,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.log('Firebase UID:', firebaseUser.uid);
 
       const tokenResult = await firebaseUser.getIdTokenResult(true);
-      const claimRole = tokenResult.claims.role ? (String(tokenResult.claims.role).toLowerCase() as Role) : null;
-      const claimOrgId = (tokenResult.claims.organizationId as string) || null;
+      const claimRole = tokenResult.claims.role ? (String(tokenResult.claims.role).trim().toLowerCase() as Role) : null;
+      const claimOrgId = ((tokenResult.claims.organizationId || tokenResult.claims.orgId) as string) || null;
 
       let userDocData: any = null;
       let userDocError: any = null;
@@ -177,11 +177,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
           const ms = await firestore.memberships.executeQuery({
             where: [
-              { field: 'userId', operator: '==', value: firebaseUser.uid },
-              { field: 'status', operator: '==', value: 'ACTIVE' }
+              { field: 'userId', operator: '==', value: firebaseUser.uid }
             ]
           });
-          fallbackMembership = ms?.[0] || null;
+          fallbackMembership = (ms || []).find((m: any) => {
+            const st = m?.status;
+            return st == null || String(st).trim().toUpperCase() === 'ACTIVE';
+          }) || null;
         } catch (mErr: any) {
           console.warn('[Auth Context] Fallback membership lookup failed:', mErr);
         }
@@ -253,16 +255,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const memberships = await firestore.memberships.executeQuery({
           where: [
-            { field: 'userId', operator: '==', value: actualUserId },
-            { field: 'status', operator: '==', value: 'ACTIVE' }
+            { field: 'userId', operator: '==', value: actualUserId }
           ]
         });
 
         const byOrg = new Map<string, MembershipOption>();
         for (const docItem of memberships as any[]) {
+          const st = docItem?.status;
+          if (st != null && String(st).trim().toUpperCase() !== 'ACTIVE') continue;
           const mOrgId = typeof docItem?.organizationId === 'string' ? docItem.organizationId.trim() : '';
           if (!mOrgId || byOrg.has(mOrgId)) continue;
-          const mRole = (docItem?.role ? String(docItem.role).toLowerCase() : (role || 'viewer')) as Role;
+          const mRole = (docItem?.role ? String(docItem.role).trim().toLowerCase() : (role || 'viewer')) as Role;
           byOrg.set(mOrgId, {
             organizationId: mOrgId,
             role: isGlobalSystemAdmin ? 'system_admin' : mRole,
@@ -324,15 +327,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               role = chosen.role || role;
             }
             setStoredActiveOrgId(chosen.organizationId);
-          } else if (loadedMemberships.length >= 2) {
-            const storedOrgId = getStoredActiveOrgId();
-            const defaultMatch =
-              (storedOrgId ? loadedMemberships.find((m) => m.organizationId === storedOrgId) : undefined) ||
-              (organizationId ? loadedMemberships.find((m) => m.organizationId === organizationId) : undefined) ||
-              (defaultOrganizationId ? loadedMemberships.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
-              loadedMemberships[0];
-            organizationId = defaultMatch.organizationId;
-            if (!role) role = defaultMatch.role;
+          } else {
+            console.warn(
+              `[Auth Context] No accessible organization doc found for uid=${actualUserId}. ` +
+              `Verify Firestore Rules are published and memberships/{orgId}_${actualUserId} has role in [owner, tenant_admin, manager, supervisor, cashier, waiter, kitchen] and status="ACTIVE".`,
+              loadedMemberships.map((m) => ({ organizationId: m.organizationId, role: m.role }))
+            );
+            if (loadedMemberships.length >= 2) {
+              const storedOrgId = getStoredActiveOrgId();
+              const defaultMatch =
+                (storedOrgId ? loadedMemberships.find((m) => m.organizationId === storedOrgId) : undefined) ||
+                (organizationId ? loadedMemberships.find((m) => m.organizationId === organizationId) : undefined) ||
+                (defaultOrganizationId ? loadedMemberships.find((m) => m.organizationId === defaultOrganizationId) : undefined) ||
+                loadedMemberships[0];
+              organizationId = defaultMatch.organizationId;
+              if (!role) role = defaultMatch.role;
+            }
           }
         } else if (!role || !organizationId) {
           const activeMembership = loadedMemberships[0];
@@ -437,8 +447,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!activeFirebaseUser || activeFirebaseUser.isAnonymous) return;
     try {
       const tokenResult = await activeFirebaseUser.getIdTokenResult(force);
-      const refreshedRole = tokenResult.claims.role ? (String(tokenResult.claims.role).toLowerCase() as Role) : null;
-      const refreshedOrgId = (tokenResult.claims.organizationId as string) || null;
+      const refreshedRole = tokenResult.claims.role ? (String(tokenResult.claims.role).trim().toLowerCase() as Role) : null;
+      const refreshedOrgId = ((tokenResult.claims.organizationId || tokenResult.claims.orgId) as string) || null;
 
       if (refreshedRole && refreshedOrgId) {
         setUser(prev => {
