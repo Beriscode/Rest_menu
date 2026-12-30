@@ -13,7 +13,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function userDocExists() {
@@ -393,7 +393,9 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isSuperAdminMfaReady());
 
       match /files/{fileId} {
-        allow read: if isAuthenticated() && isValidId(userId) && isValidId(fileId) && (request.auth.uid == userId || isSuperAdmin());
+        allow get: if isAuthenticated() && isValidId(userId) && isValidId(fileId) && (request.auth.uid == userId || isSuperAdmin());
+        allow list: if isAuthenticated() && isValidId(userId) && request.auth.uid == userId;
+        allow list: if isAuthenticated() && isValidId(userId) && isSuperAdmin();
         allow create, update: if isAuthenticated() && isValidId(userId) && isValidId(fileId) &&
           (request.auth.uid == userId || isSuperAdminMfaReady()) &&
           isValidUserFile(request.resource.data);

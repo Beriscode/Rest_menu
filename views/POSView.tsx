@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect, useRef } from 'react';
 import { MenuItem, MenuCategory, CartItem, Order, OrderStatus, PaymentStatus, MenuItemStatus, Permission, TableStatus, Table, ShiftStatus } from '../types';
 import { Button } from '../components/Button';
 import { RESTAURANT_NAME } from '../constants';
@@ -53,15 +53,36 @@ const MenuItemCard = React.memo(({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18 }}
       onClick={() => setShowDetails((prev) => !prev)}
-      className={`w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm p-3.5 flex gap-3.5 cursor-pointer select-none transition-colors hover:border-blue-300 dark:hover:border-blue-700 ${
+      className={`w-full h-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col cursor-pointer select-none transition-colors hover:border-blue-300 dark:hover:border-blue-700 ${
         !isAvailable ? 'opacity-70' : ''
       }`}
     >
-      {/* Left Column: Title, Description, ETB Price, + Add Pill */}
-      <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-        <div className="space-y-1">
-          <div className="flex items-start justify-between gap-2">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2">
+      {/* Top Dish Image / Placeholder */}
+      <div className="w-full aspect-[16/10] bg-slate-100 dark:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 shrink-0 relative flex items-center justify-center overflow-hidden">
+        {imgFailed || !item.image?.trim() ? (
+          <i className="fas fa-utensils text-slate-400 text-2xl" aria-hidden="true"></i>
+        ) : (
+          <img
+            src={item.image.trim()}
+            alt={item.name}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover"
+          />
+        )}
+        {!isAvailable && (
+          <div className="absolute inset-0 bg-slate-950/50 flex items-center justify-center">
+            <i className="fas fa-ban text-white text-lg"></i>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Body: Title, Description, ETB Price, + Add Button */}
+      <div className="p-3.5 flex-1 min-w-0 flex flex-col justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 min-w-0 break-words">
               {item.name}
             </h3>
             {!isAvailable && (
@@ -71,13 +92,13 @@ const MenuItemCard = React.memo(({
             )}
           </div>
           {item.description && (
-            <p className={`text-xs text-slate-500 dark:text-slate-400 leading-relaxed ${showDetails ? '' : 'line-clamp-2'}`}>
+            <p className={`text-xs text-slate-500 dark:text-slate-400 leading-relaxed break-words ${showDetails ? '' : 'line-clamp-2'}`}>
               {item.description}
             </p>
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 min-w-0">
           <span className="text-sm font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
             ETB {Number(item.price || 0).toFixed(2)}
           </span>
@@ -92,27 +113,6 @@ const MenuItemCard = React.memo(({
             </button>
           )}
         </div>
-      </div>
-
-      {/* Right Column: Square Dish Thumbnail */}
-      <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shrink-0 relative flex items-center justify-center">
-        {imgFailed || !item.image?.trim() ? (
-          <i className="fas fa-utensils text-slate-400 text-xl" aria-hidden="true"></i>
-        ) : (
-          <img
-            src={item.image.trim()}
-            alt={item.name}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover"
-          />
-        )}
-        {!isAvailable && (
-          <div className="absolute inset-0 bg-slate-950/50 flex items-center justify-center">
-            <i className="fas fa-ban text-white text-base"></i>
-          </div>
-        )}
       </div>
     </motion.div>
   );
@@ -140,6 +140,8 @@ const POSView: React.FC<any> = ({
   const [shiftBannerDismissed, setShiftBannerDismissed] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [activeCat, setActiveCat] = useState<string | undefined>(() => categories[0]?.id);
+  const userSelectedCatRef = useRef(false);
+  const guestAutoSelectedRef = useRef(false);
 
   useEffect(() => {
     if (!categories || categories.length === 0) return;
@@ -157,6 +159,7 @@ const POSView: React.FC<any> = ({
         c.name.toLowerCase().replace(/\s+/g, '-') === normalizedTarget
       );
       if (matchedCat) {
+        userSelectedCatRef.current = true;
         setActiveCat(matchedCat.id);
       }
       if (onConsumeCategoryParam) {
@@ -165,10 +168,41 @@ const POSView: React.FC<any> = ({
       return;
     }
 
+    const firstGuestNonEmptyCat = isGuestRole && Array.isArray(menu) && menu.length > 0
+      ? categories.find((c: any) =>
+          menu.some((m: MenuItem) =>
+            m.categoryId === c.id &&
+            m.status === MenuItemStatus.AVAILABLE &&
+            m.visible_to_guest
+          )
+        )
+      : undefined;
+
     if (!activeCat || !categories.some((c: any) => c.id === activeCat)) {
-      setActiveCat(categories[0].id);
+      if (firstGuestNonEmptyCat) {
+        guestAutoSelectedRef.current = true;
+        setActiveCat(firstGuestNonEmptyCat.id);
+      } else {
+        setActiveCat(categories[0].id);
+      }
+      return;
     }
-  }, [categories, initialCategoryParam, onConsumeCategoryParam, activeCat]);
+
+    if (isGuestRole && !userSelectedCatRef.current && !guestAutoSelectedRef.current && Array.isArray(menu) && menu.length > 0) {
+      const currentHasVisibleGuestItems = menu.some((m: MenuItem) =>
+        m.categoryId === activeCat &&
+        m.status === MenuItemStatus.AVAILABLE &&
+        m.visible_to_guest
+      );
+
+      if (currentHasVisibleGuestItems) {
+        guestAutoSelectedRef.current = true;
+      } else if (firstGuestNonEmptyCat) {
+        guestAutoSelectedRef.current = true;
+        setActiveCat(firstGuestNonEmptyCat.id);
+      }
+    }
+  }, [categories, menu, isGuestRole, initialCategoryParam, onConsumeCategoryParam, activeCat]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -816,7 +850,10 @@ const POSView: React.FC<any> = ({
               <button
                 type="button"
                 key={cat.id}
-                onClick={() => setActiveCat(cat.id)}
+                onClick={() => {
+                  userSelectedCatRef.current = true;
+                  setActiveCat(cat.id);
+                }}
                 className={`min-h-[36px] px-3.5 rounded-full border whitespace-nowrap shrink-0 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                   activeCat === cat.id
                     ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40'
