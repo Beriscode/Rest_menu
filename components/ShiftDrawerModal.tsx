@@ -25,6 +25,15 @@ interface ShiftDrawerModalProps {
   ) => Promise<void> | void;
 }
 
+const GEOFENCED_CHECK_IN_BASE_URL =
+  'https://script.google.com/macros/s/AKfycbzxMZjbXJnOQanqPRWdPK-_MN2_k677xNsKv3u_9v_e0jS_3tWNpH0CI7GrSkgUnNKjQA/exec';
+
+export const buildGeofencedCheckInUrl = (orgId?: string | null): string => {
+  const trimmed = typeof orgId === 'string' ? orgId.trim() : '';
+  if (!trimmed) return GEOFENCED_CHECK_IN_BASE_URL;
+  return `${GEOFENCED_CHECK_IN_BASE_URL}?org=${encodeURIComponent(trimmed)}`;
+};
+
 export const formatDurationMs = (ms: number): string => {
   const safeMs = Math.max(0, Math.floor(ms));
   const totalSeconds = Math.floor(safeMs / 1000);
@@ -181,6 +190,8 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
   const closingVariance = isClosingCashValid
     ? Math.round((parsedClosingCash - expectedCash) * 100) / 100
     : 0;
+  const activeOrgId = typeof user.organizationId === 'string' ? user.organizationId.trim() : '';
+  const geofencedCheckInUrl = buildGeofencedCheckInUrl(activeOrgId);
 
   const handleCheckInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -439,7 +450,32 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
                 })}
               </div>
             )
-          ) : !activeShift ? (
+          ) : (
+            <div className="space-y-6">
+              <div className="p-4 rounded-2xl bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                    <i className="fas fa-location-dot text-xs text-blue-600 dark:text-blue-400" aria-hidden="true"></i>
+                    <span>Geofenced Check-In</span>
+                  </p>
+                  <p className="text-[11px] font-medium text-blue-800/80 dark:text-blue-300/80 mt-0.5 truncate">
+                    {activeOrgId
+                      ? `Opens attendance verification for tenant ${activeOrgId}.`
+                      : 'Opens the external geofenced attendance check-in page.'}
+                  </p>
+                </div>
+                <a
+                  href={geofencedCheckInUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-9 px-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <span>Open Check-In</span>
+                  <i className="fas fa-arrow-up-right-from-square text-[10px]" aria-hidden="true"></i>
+                </a>
+              </div>
+
+              {!activeShift ? (
             <form onSubmit={handleCheckInSubmit} className="space-y-5">
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-center justify-between">
                 <div>
@@ -784,6 +820,8 @@ export const ShiftDrawerModal: React.FC<ShiftDrawerModalProps> = ({
                   <i className="fas fa-stop mr-2"></i> Clock Out & Finalize Shift
                 </Button>
               </form>
+            </div>
+              )}
             </div>
           )}
         </div>

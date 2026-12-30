@@ -139,7 +139,11 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
       { id: 'ab_rec_10', categoryId: 'ab_cat_3', name: 'Ceremonial Bunna', description: 'Fresh-roasted Ethiopian coffee service.', price: 4.5, image: '', status: MenuItemStatus.AVAILABLE, available: true, visible_to_guest: true },
     ],
     personas: [
-      { role: 'owner', label: 'Admin (Owner)', name: 'Abebe Kebede', email: 'abebe@addisbistro.test', phone: '+251911100001', uid: 'mock_ab_owner' },
+      { role: 'owner', label: 'Owner', name: 'Abebe Kebede', email: 'abebe@addisbistro.test', phone: '+251911100001', uid: 'mock_ab_owner' },
+      { role: 'system_admin', label: 'System Admin (Read-Only)', name: 'Platform Support', email: 'support@addisbistro.test', phone: '+251911100000', uid: 'mock_ab_sysadmin' },
+      { role: 'waiter', label: 'Staff — Waiter', name: 'Dawit Hailu', email: 'dawit@addisbistro.test', phone: '+251911100003', uid: 'mock_ab_waiter' },
+      { role: 'kitchen', label: 'Staff — Kitchen', name: 'Tigist Alemu', email: 'tigist@addisbistro.test', phone: '+251911100004', uid: 'mock_ab_kitchen' },
+      { role: 'guest', label: 'Guest (QR Menu)', name: 'Dine-In Guest', email: 'guest@addisbistro.test', phone: '', uid: 'mock_ab_guest' },
       { role: 'viewer', label: 'Viewer (Read-Only)', name: 'Sara Tadesse', email: 'sara@addisbistro.test', phone: '+251911100002', uid: 'mock_ab_viewer' },
     ],
     users: [
@@ -232,6 +236,7 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
     branches: ['Downtown Tower', 'Kazanchis Terrace', 'Airport Lounge'],
     accentColor: '#65a30d',
     categories: [
+      { id: 'sr_cat_0', name: 'Chef Specials', icon: 'fa-star' },
       { id: 'sr_cat_1', name: 'Signature Mains', icon: 'fa-utensils' },
       { id: 'sr_cat_2', name: 'Small Plates', icon: 'fa-cheese' },
       { id: 'sr_cat_3', name: 'Craft Cocktails', icon: 'fa-martini-glass-citrus' },
@@ -245,8 +250,12 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
       { id: 'sr_rec_6', categoryId: 'sr_cat_3', name: 'Matcha Yuzu Spritz', description: 'Ceremonial matcha tonic over crushed ice.', price: 12.5, image: '', status: MenuItemStatus.AVAILABLE, available: true, visible_to_guest: true },
     ],
     personas: [
-      { role: 'owner', label: 'Admin (Owner)', name: 'Daniel Alemu', email: 'daniel@skylinerooftop.test', phone: '+251922200001', uid: 'mock_sr_owner' },
-      { role: 'manager', label: 'Manager', name: 'Meron Girma', email: 'meron@skylinerooftop.test', phone: '+251922200002', uid: 'mock_sr_manager' },
+      { role: 'owner', label: 'Owner', name: 'Daniel Alemu', email: 'daniel@skylinerooftop.test', phone: '+251922200001', uid: 'mock_sr_owner' },
+      { role: 'system_admin', label: 'System Admin (Read-Only)', name: 'Platform Support', email: 'support@skylinerooftop.test', phone: '+251922200000', uid: 'mock_sr_sysadmin' },
+      { role: 'manager', label: 'Staff — Manager', name: 'Meron Girma', email: 'meron@skylinerooftop.test', phone: '+251922200002', uid: 'mock_sr_manager' },
+      { role: 'waiter', label: 'Staff — Waiter', name: 'Samuel Bekele', email: 'samuel@skylinerooftop.test', phone: '+251922200005', uid: 'mock_sr_waiter' },
+      { role: 'kitchen', label: 'Staff — Kitchen', name: 'Rahel Desta', email: 'rahel@skylinerooftop.test', phone: '+251922200006', uid: 'mock_sr_kitchen' },
+      { role: 'guest', label: 'Guest (QR Menu)', name: 'Rooftop Guest', email: 'guest@skylinerooftop.test', phone: '', uid: 'mock_sr_guest' },
       { role: 'viewer', label: 'Viewer (Read-Only)', name: 'Biniam Tesfaye', email: 'biniam@skylinerooftop.test', phone: '+251922200004', uid: 'mock_sr_viewer' },
     ],
     users: [
@@ -367,7 +376,11 @@ export const MOCK_TENANT_SEEDS: MockTenantSeed[] = [
       { id: 'hc_rec_4', categoryId: 'hc_cat_2', name: 'Avocado Toast', description: 'Sourdough, poached egg, chili flakes.', price: 11.0, image: '', status: MenuItemStatus.AVAILABLE, available: true, visible_to_guest: true },
     ],
     personas: [
-      { role: 'owner', label: 'Admin (Owner)', name: 'Helen Bekele', email: 'helen@harboresp.test', phone: '+251933300001', uid: 'mock_hc_owner' },
+      { role: 'owner', label: 'Owner', name: 'Helen Bekele', email: 'helen@harboresp.test', phone: '+251933300001', uid: 'mock_hc_owner' },
+      { role: 'system_admin', label: 'System Admin (Read-Only)', name: 'Platform Support', email: 'support@harboresp.test', phone: '+251933300000', uid: 'mock_hc_sysadmin' },
+      { role: 'waiter', label: 'Staff — Waiter', name: 'Yonatan Kebede', email: 'yonatan@harboresp.test', phone: '+251933300003', uid: 'mock_hc_waiter' },
+      { role: 'kitchen', label: 'Staff — Kitchen', name: 'Selam Tadesse', email: 'selam@harboresp.test', phone: '+251933300004', uid: 'mock_hc_kitchen' },
+      { role: 'guest', label: 'Guest (QR Menu)', name: 'Cafe Guest', email: 'guest@harboresp.test', phone: '', uid: 'mock_hc_guest' },
       { role: 'viewer', label: 'Viewer (Read-Only)', name: 'Noah Assefa', email: 'noah@harboresp.test', phone: '+251933300002', uid: 'mock_hc_viewer' },
     ],
     users: [

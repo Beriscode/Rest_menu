@@ -114,26 +114,38 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
                 </div>
               )}
 
+              {/* In-Memory Isolation Notice */}
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-100 space-y-1 text-[11px] leading-relaxed">
+                <p className="font-bold text-amber-300 flex items-center gap-1.5">
+                  <i className="fas fa-shield-halved text-[10px]" aria-hidden="true"></i>
+                  <span>In-Memory Practice Sandbox</span>
+                </p>
+                <p className="text-slate-200">
+                  Demo Simulation runs strictly in-memory for practice with zero Cloud Functions required. It <span className="font-semibold text-white">never writes</span> to live Firestore collections (<span className="font-mono text-[10px] text-amber-200">organizations, users, memberships, staff, branches, orders, inventory</span>).
+                </p>
+              </div>
+
               {/* Mode Toggle */}
               <div className="flex flex-col gap-2 pb-2.5 border-b border-white/10">
                 <button
                   type="button"
                   onClick={() => {
-                  if (isMockModeActive) {
-                    exitMockMode();
-                  } else {
-                    enterMockMode();
-                  }
-                }}
-                className={`w-full h-9 px-3 rounded-lg text-[11px] font-bold tracking-wide cursor-pointer transition-colors ${
-                  isMockModeActive
-                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                }`}
-              >
-                {isMockModeActive ? t('simulator.exitSimulatorFull') : t('simulator.tryDemoSimulator')}
-              </button>
-            </div>
+                    if (isMockModeActive) {
+                      exitMockMode();
+                      setIsOpen(false);
+                    } else {
+                      enterMockMode();
+                    }
+                  }}
+                  className={`w-full h-9 px-3 rounded-lg text-[11px] font-bold tracking-wide cursor-pointer transition-colors ${
+                    isMockModeActive
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                  }`}
+                >
+                  {isMockModeActive ? t('simulator.exitSimulatorFull') : t('simulator.tryDemoSimulator')}
+                </button>
+              </div>
 
             {/* Tenant Picker */}
             <div className="space-y-1.5">
@@ -191,6 +203,9 @@ export const MockTenantSwitcher: React.FC<MockTenantSwitcherProps> = ({ canShowE
                       </option>
                     ))}
                   </select>
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    Try System Admin, Owner, Staff (Waiter / Kitchen / Manager), or Guest. Guest mode previews the vertical menu cards and auto-selects the first category with available guest items.
+                  </p>
                 </div>
 
                 {/* Live Subscription Tier Toggle */}

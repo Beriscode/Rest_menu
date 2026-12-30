@@ -189,7 +189,7 @@ export const MockTenantProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setAiHistory([]);
     setIsMockModeActive(false);
     setResetCounter((c) => c + 1);
-    setLastSwitchNotice('Exited Simulator Mode. Practice data cleared.');
+    setLastSwitchNotice(null);
   }, []);
 
   const switchTenant = useCallback(
