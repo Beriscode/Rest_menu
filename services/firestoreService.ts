@@ -31,6 +31,8 @@ import {
   RatingDoc,
   ComplaintDoc,
   PromotionDoc,
+  BranchDoc,
+  DailySalesReportDoc,
 } from '../types/firestoreSchema';
 
 /**
@@ -49,6 +51,7 @@ export class FirestoreService {
   public userFiles: import('./repository').UserSubcollectionRepository<any>;
 
   // Sub-collections
+  public branches: BaseRepository<BranchDoc>;
   public staff: BaseRepository<StaffDoc>;
   public menuItems: BaseRepository<MenuItemDoc>;
   public categories: BaseRepository<CategoryDoc>;
@@ -78,6 +81,7 @@ export class FirestoreService {
   public ratings: BaseRepository<RatingDoc>;
   public complaints: BaseRepository<ComplaintDoc>;
   public promotions: BaseRepository<PromotionDoc>;
+  public dailySalesReports: BaseRepository<DailySalesReportDoc>;
 
   constructor(dbInst: Firestore) {
     this.organizations = new RootRepository<OrganizationDoc>(dbInst, FirestoreCollections.ORGANIZATIONS);
@@ -87,6 +91,7 @@ export class FirestoreService {
     
     this.userFiles = new UserSubcollectionRepository<any>(dbInst, 'files');
 
+    this.branches = new BaseRepository<BranchDoc>(dbInst, FirestoreCollections.BRANCHES);
     this.staff = new BaseRepository<StaffDoc>(dbInst, FirestoreCollections.STAFF);
     this.menuItems = new BaseRepository<MenuItemDoc>(dbInst, FirestoreCollections.MENU_ITEMS);
     this.categories = new BaseRepository<CategoryDoc>(dbInst, FirestoreCollections.CATEGORIES);
@@ -116,6 +121,7 @@ export class FirestoreService {
     this.ratings = new BaseRepository<RatingDoc>(dbInst, FirestoreCollections.RATINGS);
     this.complaints = new BaseRepository<ComplaintDoc>(dbInst, FirestoreCollections.COMPLAINTS);
     this.promotions = new BaseRepository<PromotionDoc>(dbInst, FirestoreCollections.PROMOTIONS);
+    this.dailySalesReports = new BaseRepository<DailySalesReportDoc>(dbInst, FirestoreCollections.DAILY_SALES_REPORTS);
   }
 }
 

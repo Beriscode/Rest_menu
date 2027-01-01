@@ -182,7 +182,7 @@ export class GoodsReceivingService {
           });
 
           // Write immutable stockAdjustments audit entry
-          const auditRef = doc(collection(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}/${inputLine.inventoryItemId}/stockAdjustments`));
+          const auditRef = doc(collection(db!, `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}/${inputLine.inventoryItemId}/${FirestoreCollections.STOCK_ADJUSTMENTS}`));
           transaction.set(auditRef, {
             organizationId,
             previousStock,
@@ -357,7 +357,7 @@ export class GoodsReceivingService {
           const auditRef = doc(
             collection(
               db!,
-              `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}/${oldLine.inventoryItemId}/stockAdjustments`
+              `${FirestoreCollections.ORGANIZATIONS}/${organizationId}/${FirestoreCollections.INVENTORY}/${oldLine.inventoryItemId}/${FirestoreCollections.STOCK_ADJUSTMENTS}`
             )
           );
           transaction.set(auditRef, {

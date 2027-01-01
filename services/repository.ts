@@ -39,14 +39,25 @@ export interface QueryOptions {
  * Validated Firestore paths for multi-tenancy
  */
 export const FirestoreCollections = {
+  // Root collections
   ORGANIZATIONS: 'organizations',
   USERS: 'users',
   MEMBERSHIPS: 'memberships',
-  // Sub-collections under organizations/orgId/
+  SUPPORT_ACCESS_LOGS: 'supportAccessLogs',
+  // Sub-collections under organizations/{orgId}/
+  BRANCHES: 'branches',
+  GUEST_SESSIONS: 'guestSessions',
+  PROMOTIONS: 'promotions',
+  RATINGS: 'ratings',
+  COMPLAINTS: 'complaints',
+  DAILY_SALES_REPORTS: 'dailySalesReports',
+  PUBLIC_PROFILE: 'publicProfile',
   STAFF: 'staff',
   MENU_ITEMS: 'menuItems',
   CATEGORIES: 'categories',
   INVENTORY: 'inventory',
+  // Nested sub-collection under organizations/{orgId}/inventory/{itemId}/
+  STOCK_ADJUSTMENTS: 'stockAdjustments',
   TABLES: 'tables',
   RESERVATIONS: 'reservations',
   CUSTOMERS: 'customers',
@@ -68,11 +79,6 @@ export const FirestoreCollections = {
   SUPPLIER_INVOICES: 'supplierInvoices',
   INVOICE_MATCH_RESULTS: 'invoiceMatchResults',
   SUPPLIER_PAYMENTS: 'supplierPayments',
-  GUEST_SESSIONS: 'guestSessions',
-  SUPPORT_ACCESS_LOGS: 'supportAccessLogs',
-  RATINGS: 'ratings',
-  COMPLAINTS: 'complaints',
-  PROMOTIONS: 'promotions',
 } as const;
 
 import { auth } from '../lib/firebase';
@@ -454,9 +460,11 @@ export class BaseRepository<T extends BaseDocument> {
   subscribe(
     organizationId: string, 
     callback: (data: T[]) => void, 
-    errorCallback?: (error: any) => void
+    errorCallback?: (error: any) => void,
+    constraints?: QueryConstraint[]
   ): () => void {
-    const q = query(collection(this.db, this.getCollectionPath(organizationId)));
+    const colRef = collection(this.db, this.getCollectionPath(organizationId));
+    const q = constraints && constraints.length > 0 ? query(colRef, ...constraints) : query(colRef);
     const path = this.getCollectionPath(organizationId);
     return onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as T)).filter(doc => !doc.isDeleted);
@@ -673,8 +681,8 @@ export class InventoryRepository extends BaseRepository<import('../types/firesto
         updatedBy: userId,
       });
 
-      // Record immutable audit inside the same transaction
-      const auditRef = doc(collection(this.db, `${this.getCollectionPath(organizationId)}/${itemId}/stockAdjustments`));
+      // Record immutable stockAdjustments audit inside the same transaction
+      const auditRef = doc(collection(this.db, `${this.getCollectionPath(organizationId)}/${itemId}/${FirestoreCollections.STOCK_ADJUSTMENTS}`));
       transaction.set(auditRef, {
         organizationId,
         previousStock,

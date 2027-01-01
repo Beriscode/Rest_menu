@@ -54,40 +54,11 @@ exports.createStaffUser = (0, https_1.onCall)(async (request) => {
     if (!ALLOWED_STAFF_ROLES.has(normalizedRole)) {
         throw new https_1.HttpsError('invalid-argument', `Unsupported staff role: ${normalizedRole}`);
     }
-    // Authorize based on authoritative RBAC source
-    const callerId = auth.uid;
+    // Authorize based on authoritative RBAC source (supports staff/{uid} with fallback to memberships/{orgId}_{uid})
+    const { callerId, callerRole, isSystemAdmin } = await assertAuthorizedManager(auth, organizationId);
     const db = admin.firestore();
-    const tokenRole = auth.token?.role ? String(auth.token.role).toLowerCase() : null;
-    let isSystemAdmin = tokenRole === 'system_admin';
-    const callerUserDoc = await db.doc(`users/${callerId}`).get();
-    if (callerUserDoc.exists) {
-        const callerUserData = callerUserDoc.data();
-        const userStatus = callerUserData?.status ? String(callerUserData.status).toUpperCase() : 'ACTIVE';
-        if (userStatus !== 'ACTIVE') {
-            throw new https_1.HttpsError('permission-denied', 'Caller account is not active.');
-        }
-        const docRole = callerUserData?.role ? String(callerUserData.role).toLowerCase() : null;
-        const docGlobalRole = callerUserData?.globalRole ? String(callerUserData.globalRole).toLowerCase() : null;
-        if (docRole === 'system_admin' || docGlobalRole === 'system_admin') {
-            isSystemAdmin = true;
-        }
-    }
     if (!isSystemAdmin) {
-        const callerStaffRef = db.doc(`organizations/${organizationId}/staff/${callerId}`);
-        const callerStaffDoc = await callerStaffRef.get();
-        if (!callerStaffDoc.exists) {
-            throw new https_1.HttpsError('permission-denied', 'Caller is not part of the organization.');
-        }
-        const callerData = callerStaffDoc.data();
-        const callerStatus = callerData?.status ? String(callerData.status).toUpperCase() : '';
-        if (callerStatus !== 'ACTIVE') {
-            throw new https_1.HttpsError('permission-denied', 'Caller staff record is not active.');
-        }
-        const callerRole = callerData?.role ? String(callerData.role).toLowerCase() : null;
-        if (callerRole !== 'manager' && callerRole !== 'owner' && callerRole !== 'system_admin') {
-            throw new https_1.HttpsError('permission-denied', 'Caller does not have sufficient permissions to create staff.');
-        }
-        if (normalizedRole === 'system_admin' && callerRole !== 'system_admin') {
+        if (normalizedRole === 'system_admin') {
             throw new https_1.HttpsError('permission-denied', 'Only a System Admin can assign the system_admin role.');
         }
         if (callerRole === 'manager' && PRIVILEGED_CREATION_ROLES.has(normalizedRole)) {

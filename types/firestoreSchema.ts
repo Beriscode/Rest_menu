@@ -37,6 +37,7 @@ export interface OrganizationDoc extends Omit<BaseDocument, 'organizationId'> {
   status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
   plan: 'BASIC' | 'PRO' | 'ENTERPRISE';
   contactEmail: string;
+  defaultBranchId?: string;
   billingProviderId?: string;
   settings: {
     currency: string;
@@ -475,6 +476,7 @@ export interface TaskDoc extends BaseDocument {
   assignedToCode?: string;
   assignedToName?: string;
   createdByCode?: string;
+  dueDate?: number | null;
 }
 
 export interface CashDrawerAdjustmentDoc {
@@ -764,3 +766,20 @@ export interface PromotionDoc extends BaseDocument {
   endsAt?: number;
 }
 
+export interface BranchDoc extends BaseDocument {
+  name: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+  address?: string;
+  phone?: string;
+  isDefault?: boolean;
+}
+
+export interface DailySalesReportDoc extends BaseDocument {
+  reportDate: string; // YYYY-MM-DD
+  totalOrders: number;
+  grossSales: number;
+  netSales: number;
+  taxTotal?: number;
+  discountTotal?: number;
+  currency?: string;
+}

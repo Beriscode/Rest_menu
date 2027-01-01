@@ -1,0 +1,70 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // --- Default Deny Safety Net ---
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Functions ---
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isStatusActive(statusVal) {
+      return statusVal == null || (statusVal is string && statusVal.trim().lower() == 'active');
+    }
+
+    function isManagerOrOwnerRole(roleVal) {
+      return roleVal is string && roleVal.trim().lower() in ['owner', 'tenant_admin', 'manager'];
+    }
+
+    function staffDocExists(orgId) {
+      return firestore.exists(/databases/(default)/documents/organizations/$(orgId)/staff/$(request.auth.uid));
+    }
+
+    function staffDocData(orgId) {
+      return firestore.get(/databases/(default)/documents/organizations/$(orgId)/staff/$(request.auth.uid)).data;
+    }
+
+    function membershipDocExists(orgId) {
+      return firestore.exists(/databases/(default)/documents/memberships/$(orgId + '_' + request.auth.uid));
+    }
+
+    function membershipDocData(orgId) {
+      return firestore.get(/databases/(default)/documents/memberships/$(orgId + '_' + request.auth.uid)).data;
+    }
+
+    // Staff-overrides-membership precedence, matching firestore.rules
+    function isOrgManagerOrOwner(orgId) {
+      return isAuthenticated() && isValidId(orgId) && (
+        staffDocExists(orgId)
+          ? (isStatusActive(staffDocData(orgId).get('status', 'ACTIVE')) &&
+             isManagerOrOwnerRole(staffDocData(orgId).get('role', null)))
+          : (membershipDocExists(orgId) &&
+             isStatusActive(membershipDocData(orgId).get('status', 'ACTIVE')) &&
+             isManagerOrOwnerRole(membershipDocData(orgId).get('role', null)))
+      );
+    }
+
+    function isValidStaffPhoto() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType is string &&
+        request.resource.contentType.lower().matches('^image/(jpeg|jpg|png|webp|gif)$');
+    }
+
+    // --- Tenant Staff Profile Photos ---
+    match /organizations/{orgId}/staff_photos/{staffId}/{fileName} {
+      allow read: if isAuthenticated() && isValidId(orgId) && isValidId(staffId);
+      allow create, update: if isOrgManagerOrOwner(orgId) && isValidId(staffId) && isValidStaffPhoto();
+      allow delete: if isOrgManagerOrOwner(orgId) && isValidId(staffId);
+    }
+  }
+}

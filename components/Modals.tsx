@@ -545,7 +545,10 @@ export const TaskEditModal = ({
             setDescription(task.description);
             setPriority(task.priority);
             setStatus(task.status);
-            setAssignedStaff(task.assignedToCode || '');
+            const matchedStaff = task.assignedToCode
+                ? staffDirectory.find(s => (s.id || s.uid || s.staffCode) === task.assignedToCode || s.staffCode === task.assignedToCode)
+                : undefined;
+            setAssignedStaff(matchedStaff ? (matchedStaff.id || matchedStaff.uid || matchedStaff.staffCode || '') : (task.assignedToCode || ''));
             if (task.dueDate) {
                 const date = new Date(task.dueDate);
                 const offset = date.getTimezoneOffset();
@@ -568,14 +571,14 @@ export const TaskEditModal = ({
 
     const handleSave = () => {
         if (!title.trim()) return;
-        const staff = staffDirectory.find(s => s.staffCode === assignedStaff);
+        const staff = staffDirectory.find(s => (s.id || s.uid || s.staffCode) === assignedStaff);
         onSave({
             ...(task || {}),
             title,
             description,
             priority,
             status,
-            assignedToCode: assignedStaff,
+            assignedToCode: staff ? (staff.id || staff.uid || staff.staffCode || '') : assignedStaff,
             assignedToName: staff?.name || '',
             dueDate: dueDate ? new Date(dueDate).getTime() : undefined
         });
@@ -644,7 +647,14 @@ export const TaskEditModal = ({
                                 onChange={e => setAssignedStaff(e.target.value)}
                             >
                                 <option value="">Awaiting Assignment</option>
-                                {staffDirectory.map(s => <option key={s.staffCode} value={s.staffCode}>{s.name} ({s.role})</option>)}
+                                {staffDirectory.map(s => {
+                                    const staffKey = s.id || s.uid || s.staffCode || '';
+                                    return (
+                                        <option key={staffKey} value={staffKey}>
+                                            {s.name} ({s.role})
+                                        </option>
+                                    );
+                                })}
                             </select>
                         </div>
                         <div className="space-y-2">

@@ -148,10 +148,19 @@ export const uploadStaffPhoto = async (
     return { url, storagePath };
   } catch (err: any) {
     const code = String(err?.code || '');
+    const message = err?.message || 'Failed to upload staff profile photo.';
+    console.error('[Storage] Staff profile photo upload failed:', {
+      code,
+      message,
+      serverResponse: err?.customData?.serverResponse,
+      storagePath,
+      fileType: file?.type,
+      fileSize: file?.size,
+    });
     if (code === 'storage/unauthorized') {
-      throw new Error('Firebase Storage denied this upload. Check Storage security rules for organizations/{orgId}/staff_photos/.');
+      throw new Error(`Firebase Storage denied this upload (${code}). Check Storage security rules for organizations/{orgId}/staff_photos/.`);
     }
-    throw new Error(err?.message || 'Failed to upload staff profile photo.');
+    throw new Error(code ? `${message} (${code})` : message);
   }
 };
 

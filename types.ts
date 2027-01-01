@@ -134,6 +134,7 @@ export interface UserProfile {
   displayName?: string;
   organizationId?: string | null;
   branchId?: string;
+  assignedBranchIds?: string[];
   name: string;
   firstName?: string;
   middleName?: string;

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState, ReactNod
 import { auth, db, functions } from '../lib/firebase';
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth';
 import { httpsCallable } from 'firebase/functions';
-import { doc as firestoreDoc, getDoc as firestoreGetDoc } from 'firebase/firestore';
+import { doc as firestoreDoc, getDoc as firestoreGetDoc, onSnapshot as firestoreOnSnapshot } from 'firebase/firestore';
 import { firestore } from '../services/firestoreService';
 import {
   clearGuestPersona,
@@ -93,6 +93,34 @@ const buildGuestProfile = (uid: string, persona: GuestPersona, sessionPrefix: st
   sessionId: `${sessionPrefix}-${uid.slice(0, 8).toUpperCase()}`
 });
 
+const extractBranchAssignment = (
+  staffData: any
+): { branchId?: string; assignedBranchIds?: string[] } => {
+  const rawBranch = typeof staffData?.branchId === 'string' ? staffData.branchId.trim() : '';
+  const hasAssignedList = Array.isArray(staffData?.assignedBranchIds);
+  const normalizedAssigned = hasAssignedList
+    ? Array.from(
+        new Set<string>(
+          staffData.assignedBranchIds
+            .map((b: unknown) => (typeof b === 'string' ? b.trim() : ''))
+            .filter(Boolean)
+        )
+      )
+    : undefined;
+  const branchId = rawBranch || (normalizedAssigned && normalizedAssigned.length > 0 ? normalizedAssigned[0] : undefined);
+  return {
+    branchId,
+    assignedBranchIds: normalizedAssigned,
+  };
+};
+
+const areStringArraysEqual = (a?: string[], b?: string[]): boolean => {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  return a.every((v, idx) => v === b[idx]);
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,6 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<UserProfile | null>(null);
   const availableMembershipsRef = useRef<MembershipOption[]>([]);
   const isGlobalSystemAdminRef = useRef(false);
+  const hasLiveFirestoreRoleRef = useRef(false);
   const switchingOrgRef = useRef(false);
   const qrAutoSignInAttemptedRef = useRef(false);
 
@@ -150,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         availableMembershipsRef.current = [];
         setAvailableMemberships([]);
         isGlobalSystemAdminRef.current = false;
+        hasLiveFirestoreRoleRef.current = false;
         userRef.current = guestSessionUser;
         setUser(guestSessionUser);
         setGuestNotice(null);
@@ -233,6 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let phone = data.phone || '';
       let photoFileName = data.photoFileName || '';
       let staffCode: string | undefined = undefined;
+      let branchId: string | undefined = undefined;
+      let assignedBranchIds: string[] | undefined = undefined;
       let status: UserStatus = (data.status as UserStatus) || UserStatus.ACTIVE;
 
       const isGlobalSystemAdmin =
@@ -376,6 +408,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             phone = staffData.phone || phone;
             photoFileName = staffData.avatarUrl || photoFileName;
             staffCode = staffData.staffCode;
+            const branchInfo = extractBranchAssignment(staffData);
+            branchId = branchInfo.branchId;
+            assignedBranchIds = branchInfo.assignedBranchIds;
           }
         } catch (e) {
           console.warn('Failed to fetch tenant staff document', e);
@@ -409,6 +444,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: firebaseUser.email || undefined,
         displayName,
         organizationId,
+        branchId,
+        assignedBranchIds,
         role: normalizedRole,
         name,
         phone,
@@ -418,6 +455,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         sessionId: `SEC-${Date.now()}`
       };
 
+      hasLiveFirestoreRoleRef.current = loadedMemberships.length > 0 || Boolean(userDocData && !userDocError);
       userRef.current = sessionUser;
       setUser(sessionUser);
       setGuestNotice(null);
@@ -435,6 +473,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         uid: firebaseUser?.uid || null,
         displayName: firebaseUser?.displayName || null
       });
+      hasLiveFirestoreRoleRef.current = false;
       userRef.current = null;
       setUser(null);
     } finally {
@@ -453,6 +492,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (refreshedRole && refreshedOrgId) {
         setUser(prev => {
           if (!prev) return prev;
+          // Never overwrite a live Firestore staff/membership role with a potentially stale token claim
+          if (hasLiveFirestoreRoleRef.current) {
+            return prev;
+          }
           // Preserve a validated multi-org switch across silent token refreshes
           const activeMemberships = availableMembershipsRef.current;
           const storedOrgId = getStoredActiveOrgId();
@@ -520,6 +563,170 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [fireUser]);
+
+  // Live role & status sync against Firestore (staff/{uid} with fallback to memberships/{orgId}_{uid})
+  useEffect(() => {
+    if (!db || !fireUser || fireUser.isAnonymous) return;
+    const activeUid = fireUser.uid;
+    const activeOrgId = user?.organizationId?.trim() || '';
+    if (!activeOrgId || !user || user.uid !== activeUid || user.role === 'guest') return;
+
+    const activeDb = db;
+    let unsubscribeMembership: (() => void) | null = null;
+    let isDisposed = false;
+
+    const revokeSessionForStatus = (statusVal: string) => {
+      if (isDisposed) return;
+      const normalizedStatus = String(statusVal).trim().toUpperCase();
+      hasLiveFirestoreRoleRef.current = false;
+      userRef.current = null;
+      setUser(null);
+      setAuthError({
+        type: 'role',
+        message:
+          normalizedStatus === UserStatus.PENDING_APPROVAL
+            ? 'Your account is pending administrator approval.'
+            : 'Your account is suspended or inactive. Please contact an administrator.',
+      });
+    };
+
+    const syncRoleInMembershipsList = (orgId: string, nextRole: Role) => {
+      setAvailableMemberships((prev) => {
+        let changed = false;
+        const updated = prev.map((m) => {
+          if (m.organizationId === orgId && m.role !== nextRole) {
+            changed = true;
+            return { ...m, role: nextRole };
+          }
+          return m;
+        });
+        if (!changed) return prev;
+        availableMembershipsRef.current = updated;
+        return updated;
+      });
+    };
+
+    const attachMembershipFallback = () => {
+      if (unsubscribeMembership || isDisposed) return;
+      const membershipRef = firestoreDoc(activeDb, 'memberships', `${activeOrgId}_${activeUid}`);
+      unsubscribeMembership = firestoreOnSnapshot(
+        membershipRef,
+        (memSnap) => {
+          if (isDisposed || !memSnap.exists()) return;
+          const memData = memSnap.data() as any;
+          hasLiveFirestoreRoleRef.current = true;
+          if (memData?.status != null && String(memData.status).trim().toUpperCase() !== UserStatus.ACTIVE) {
+            revokeSessionForStatus(String(memData.status));
+            return;
+          }
+          const nextRole =
+            !isGlobalSystemAdminRef.current && memData?.role
+              ? (String(memData.role).trim().toLowerCase() as Role)
+              : null;
+          if (nextRole) {
+            syncRoleInMembershipsList(activeOrgId, nextRole);
+            setUser((prev) => {
+              if (!prev || prev.uid !== activeUid || prev.organizationId !== activeOrgId) return prev;
+              if (prev.role === nextRole) return prev;
+              const next = { ...prev, role: nextRole };
+              userRef.current = next;
+              return next;
+            });
+          }
+        },
+        (memErr) => {
+          console.warn('[Auth Context] Live membership sync warning:', memErr?.message || memErr);
+        }
+      );
+    };
+
+    const staffRef = firestoreDoc(activeDb, 'organizations', activeOrgId, 'staff', activeUid);
+    const unsubscribeStaff = firestoreOnSnapshot(
+      staffRef,
+      (staffSnap) => {
+        if (isDisposed) return;
+        if (!staffSnap.exists()) {
+          attachMembershipFallback();
+          return;
+        }
+        if (unsubscribeMembership) {
+          unsubscribeMembership();
+          unsubscribeMembership = null;
+        }
+        const staffData = staffSnap.data() as any;
+        hasLiveFirestoreRoleRef.current = true;
+        if (staffData?.status != null && String(staffData.status).trim().toUpperCase() !== UserStatus.ACTIVE) {
+          revokeSessionForStatus(String(staffData.status));
+          return;
+        }
+        const nextRole =
+          !isGlobalSystemAdminRef.current && staffData?.role
+            ? (String(staffData.role).trim().toLowerCase() as Role)
+            : null;
+        if (nextRole) {
+          syncRoleInMembershipsList(activeOrgId, nextRole);
+        }
+        setUser((prev) => {
+          if (!prev || prev.uid !== activeUid || prev.organizationId !== activeOrgId) return prev;
+          const resolvedRole = nextRole || prev.role;
+          const resolvedStatus = (staffData?.status as UserStatus) || prev.status;
+          const resolvedName =
+            staffData?.displayName ||
+            [staffData?.firstName, staffData?.lastName].filter(Boolean).join(' ') ||
+            prev.name;
+          const resolvedDisplayName = staffData?.displayName || resolvedName;
+          const resolvedPhone = staffData?.phone || prev.phone;
+          const resolvedPhoto = staffData?.avatarUrl || prev.photoFileName;
+          const resolvedStaffCode = staffData?.staffCode ?? prev.staffCode;
+          const branchInfo = extractBranchAssignment(staffData);
+          const resolvedBranchId = branchInfo.branchId;
+          const resolvedAssignedBranchIds = branchInfo.assignedBranchIds;
+
+          if (
+            prev.role === resolvedRole &&
+            prev.status === resolvedStatus &&
+            prev.name === resolvedName &&
+            prev.displayName === resolvedDisplayName &&
+            prev.phone === resolvedPhone &&
+            prev.photoFileName === resolvedPhoto &&
+            prev.staffCode === resolvedStaffCode &&
+            prev.branchId === resolvedBranchId &&
+            areStringArraysEqual(prev.assignedBranchIds, resolvedAssignedBranchIds)
+          ) {
+            return prev;
+          }
+
+          const next: UserProfile = {
+            ...prev,
+            role: resolvedRole,
+            status: resolvedStatus,
+            name: resolvedName,
+            displayName: resolvedDisplayName,
+            phone: resolvedPhone,
+            photoFileName: resolvedPhoto,
+            staffCode: resolvedStaffCode,
+            branchId: resolvedBranchId,
+            assignedBranchIds: resolvedAssignedBranchIds,
+          };
+          userRef.current = next;
+          return next;
+        });
+      },
+      (staffErr) => {
+        console.warn('[Auth Context] Live staff sync warning, falling back to membership:', staffErr?.message || staffErr);
+        attachMembershipFallback();
+      }
+    );
+
+    return () => {
+      isDisposed = true;
+      unsubscribeStaff();
+      if (unsubscribeMembership) {
+        unsubscribeMembership();
+        unsubscribeMembership = null;
+      }
+    };
+  }, [fireUser, user?.uid, user?.organizationId]);
 
   useEffect(() => {
     if (!auth || !db) {
@@ -606,6 +813,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         qrAutoSignInAttemptedRef.current = false;
+        hasLiveFirestoreRoleRef.current = false;
         userRef.current = null;
         setUser(null);
         setGuestNotice(null);
@@ -660,6 +868,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let nextPhone = current.phone;
       let nextPhoto = current.photoFileName;
       let nextStaffCode = current.staffCode;
+      let nextBranchId: string | undefined = undefined;
+      let nextAssignedBranchIds: string[] | undefined = undefined;
 
       try {
         const staffDocSnap = await firestore.staff.getById(cleanTarget, activeFirebaseUser.uid);
@@ -676,6 +886,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           nextPhone = staffData.phone || nextPhone;
           nextPhoto = staffData.avatarUrl || nextPhoto;
           nextStaffCode = staffData.staffCode;
+          const branchInfo = extractBranchAssignment(staffData);
+          nextBranchId = branchInfo.branchId;
+          nextAssignedBranchIds = branchInfo.assignedBranchIds;
         }
       } catch (e) {
         console.warn('[Auth Context] Staff doc lookup skipped during org switch:', e);
@@ -686,6 +899,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const nextUser: UserProfile = {
         ...current,
         organizationId: cleanTarget,
+        branchId: nextBranchId,
+        assignedBranchIds: nextAssignedBranchIds,
         role: nextRole,
         name: nextName,
         displayName: nextDisplayName,
@@ -715,6 +930,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       availableMembershipsRef.current = [];
       setAvailableMemberships([]);
       isGlobalSystemAdminRef.current = false;
+      hasLiveFirestoreRoleRef.current = false;
       setIsSwitchingOrg(false);
       userRef.current = null;
       setUser(null);

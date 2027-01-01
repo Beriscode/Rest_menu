@@ -68,13 +68,11 @@ service cloud.firestore {
     // System Admin: READ-ONLY for tenant operational data; MFA required when token carries MFA claim.
     // Note: Keep the MFA check enabled in production; for local emulator tests without 2FA, mock token claims.
     function isSuperAdmin() {
-      return isAuthenticated() && (
-        ('role' in request.auth.token && isSystemAdminRole(request.auth.token.role)) ||
-        (userDocExists() &&
-          (isSystemAdminRole(userDocData().get('globalRole', null)) ||
-           isSystemAdminRole(userDocData().get('role', null))) &&
-          isUserActive())
-      );
+      return isAuthenticated() &&
+        userDocExists() &&
+        (isSystemAdminRole(userDocData().get('globalRole', null)) ||
+         isSystemAdminRole(userDocData().get('role', null))) &&
+        isStatusActive(userDocData().get('status', 'ACTIVE'));
     }
 
     function isSuperAdminMfaReady() {
@@ -156,6 +154,26 @@ service cloud.firestore {
       );
     }
 
+    // Minimal-lookup staff role check for list queries: avoids nested isSuperAdmin()/getRole() AST bloat
+    // while enforcing staff > membership > claim/user precedence and ACTIVE status.
+    function isStaffInRolesDirect(orgId, roles) {
+      return isAuthenticated() && isValidId(orgId) && (
+        staffDocExists(orgId)
+          ? (normalizeRole(staffDocData(orgId).get('role', null)) in roles &&
+             isStatusActive(staffDocData(orgId).get('status', 'ACTIVE')))
+          : (membershipDocExists(orgId)
+              ? (normalizeRole(membershipDocData(orgId).get('role', null)) in roles &&
+                 isStatusActive(membershipDocData(orgId).get('status', 'ACTIVE')))
+              : ((getClaimOrgId() == orgId && normalizeRole(getClaimRole()) in roles) ||
+                 (userDocExists() &&
+                  isStatusActive(userDocData().get('status', 'ACTIVE')) &&
+                  (userDocData().get('organizationId', null) == orgId ||
+                   userDocData().get('orgId', null) == orgId ||
+                   userDocData().get('defaultOrganizationId', null) == orgId) &&
+                  normalizeRole(userDocData().get('role', null)) in roles)))
+      );
+    }
+
     function isOrgManager(orgId) {
       return hasAnyRole(orgId, ['owner', 'tenant_admin', 'manager']);
     }
@@ -175,16 +193,52 @@ service cloud.firestore {
         request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
-    function hasAssignedBranch(branchId) {
-      return !('assignedBranchIds' in request.auth.token) ||
-        !(request.auth.token.assignedBranchIds is list) ||
-        branchId == null ||
+    function hasAssignedBranch(orgId, branchId) {
+      return branchId == null ||
         branchId == '' ||
-        (branchId is string && branchId in request.auth.token.assignedBranchIds);
+        (branchId is string && (
+          staffDocExists(orgId)
+            ? (
+                ('assignedBranchIds' in staffDocData(orgId) && staffDocData(orgId).assignedBranchIds is list)
+                  ? branchId in staffDocData(orgId).assignedBranchIds
+                  : (staffDocData(orgId).get('branchId', null) is string &&
+                     staffDocData(orgId).get('branchId', null).trim().size() > 0
+                       ? branchId == staffDocData(orgId).get('branchId', null).trim()
+                       : (!('assignedBranchIds' in request.auth.token) ||
+                          !(request.auth.token.assignedBranchIds is list) ||
+                          branchId in request.auth.token.assignedBranchIds))
+              )
+            : (!('assignedBranchIds' in request.auth.token) ||
+               !(request.auth.token.assignedBranchIds is list) ||
+               branchId in request.auth.token.assignedBranchIds)
+        ));
     }
 
     function hasBranchAccess(orgId, branchId) {
-      return isOrgOwner(orgId) || hasAssignedBranch(branchId);
+      return isOrgOwner(orgId) || hasAssignedBranch(orgId, branchId);
+    }
+
+    function staffHasBranchList(orgId) {
+      return staffDocExists(orgId) &&
+        'assignedBranchIds' in staffDocData(orgId) &&
+        staffDocData(orgId).assignedBranchIds is list;
+    }
+
+    function staffHasSingleBranch(orgId) {
+      return staffDocExists(orgId) &&
+        !staffHasBranchList(orgId) &&
+        staffDocData(orgId).get('branchId', '') is string &&
+        staffDocData(orgId).get('branchId', '').trim().size() > 0;
+    }
+
+    function staffUsesTokenBranchFallback(orgId) {
+      return !staffHasBranchList(orgId) && !staffHasSingleBranch(orgId);
+    }
+
+    function tokenAllowsBranch(branchId) {
+      return !('assignedBranchIds' in request.auth.token) ||
+        !(request.auth.token.assignedBranchIds is list) ||
+        branchId in request.auth.token.assignedBranchIds;
     }
 
     function orgDocExists(orgId) {
@@ -497,12 +551,12 @@ service cloud.firestore {
           isSuperAdmin() ||
           isOrgOwner(orgId) ||
           (isAnonymousGuest() && resource.data.get('authUid', '') == request.auth.uid) ||
-          (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null)))
+          (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null)))
         );
         allow list: if isAuthenticated() && isValidId(orgId) && (
           isSuperAdmin() ||
           isOrgOwner(orgId) ||
-          (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null)))
+          (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null)))
         );
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && isOrgActive(orgId) &&
           isAnonymousGuest() &&
@@ -520,7 +574,7 @@ service cloud.firestore {
       }
 
       match /ratings/{ratingId} {
-        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null))));
+        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null))));
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           (isAnonymousGuest() || isOrgMember(orgId)) &&
           request.resource.data.stars is int && request.resource.data.stars >= 1 && request.resource.data.stars <= 5;
@@ -528,7 +582,7 @@ service cloud.firestore {
       }
 
       match /complaints/{complaintId} {
-        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null))));
+        allow read: if isAuthenticated() && isValidId(orgId) && (isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null))));
         allow create: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           (isAnonymousGuest() || isOrgMember(orgId));
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
@@ -584,14 +638,23 @@ service cloud.firestore {
 
       match /inventory/{itemId} {
         allow get: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null)))
+          isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null)))
         );
         allow list: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || isOrgOwnerDirect(orgId) || isOrgOwner(orgId)
+          isSuperAdmin() || isOrgOwnerDirect(orgId)
         );
         allow list: if isAuthenticated() && isValidId(orgId) &&
-          isOrgStaff(orgId) &&
-          hasAssignedBranch(resource.data.get('branchId', null));
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffHasBranchList(orgId) &&
+          resource.data.get('branchId', null) in staffDocData(orgId).assignedBranchIds;
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffHasSingleBranch(orgId) &&
+          resource.data.get('branchId', null) == staffDocData(orgId).get('branchId', '').trim();
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffUsesTokenBranchFallback(orgId) &&
+          tokenAllowsBranch(resource.data.get('branchId', null));
         allow create, delete: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && isOrgActive(orgId) && isOrgManager(orgId);
         allow update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() && (
           isOrgManager(orgId) ||
@@ -638,22 +701,46 @@ service cloud.firestore {
           isOrgOwner(orgId) ||
           ((isAnonymousGuest() || isGuest(orgId)) && resource.data.get('customerId', '') == request.auth.uid) ||
           (isOrgStaff(orgId) &&
-            hasAssignedBranch(resource.data.get('branchId', null)) &&
+            hasAssignedBranch(orgId, resource.data.get('branchId', null)) &&
             (!roleInList(getRole(orgId), ['kitchen']) ||
               resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
               resource.data.get('paymentStatus', '') == 'PAID'))
         );
         allow list: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || isOrgOwnerDirect(orgId) || isOrgOwner(orgId)
+          isSuperAdmin() || isOrgOwnerDirect(orgId)
         );
         allow list: if isAuthenticated() && isValidId(orgId) &&
-          (isAnonymousGuest() || isGuest(orgId)) &&
+          (isAnonymousGuest() || isStaffInRolesDirect(orgId, ['guest'])) &&
           resource.data.get('customerId', '') == request.auth.uid;
         allow list: if isAuthenticated() && isValidId(orgId) &&
-          isOrgStaff(orgId) &&
-          hasAssignedBranch(resource.data.get('branchId', null)) &&
-          (!roleInList(getRole(orgId), ['kitchen']) ||
-            resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter']) &&
+          staffHasBranchList(orgId) &&
+          resource.data.get('branchId', null) in staffDocData(orgId).assignedBranchIds;
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter']) &&
+          staffHasSingleBranch(orgId) &&
+          resource.data.get('branchId', null) == staffDocData(orgId).get('branchId', '').trim();
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter']) &&
+          staffUsesTokenBranchFallback(orgId) &&
+          tokenAllowsBranch(resource.data.get('branchId', null));
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['kitchen']) &&
+          staffHasBranchList(orgId) &&
+          resource.data.get('branchId', null) in staffDocData(orgId).assignedBranchIds &&
+          (resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
+            resource.data.get('paymentStatus', '') == 'PAID');
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['kitchen']) &&
+          staffHasSingleBranch(orgId) &&
+          resource.data.get('branchId', null) == staffDocData(orgId).get('branchId', '').trim() &&
+          (resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
+            resource.data.get('paymentStatus', '') == 'PAID');
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['kitchen']) &&
+          staffUsesTokenBranchFallback(orgId) &&
+          tokenAllowsBranch(resource.data.get('branchId', null)) &&
+          (resource.data.get('paymentTiming', 'PAY_AFTER') != 'PAY_NOW' ||
             resource.data.get('paymentStatus', '') == 'PAID');
 
         // Block new orders when suspended; System Admin cannot create
@@ -688,14 +775,23 @@ service cloud.firestore {
       // Chapa disabled: client writes blocked; cash/card payments recorded by cashier/manager/owner only
       match /payments/{paymentId} {
         allow get: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(resource.data.get('branchId', null)))
+          isSuperAdmin() || isOrgOwner(orgId) || (isOrgStaff(orgId) && hasAssignedBranch(orgId, resource.data.get('branchId', null)))
         );
         allow list: if isAuthenticated() && isValidId(orgId) && (
-          isSuperAdmin() || isOrgOwnerDirect(orgId) || isOrgOwner(orgId)
+          isSuperAdmin() || isOrgOwnerDirect(orgId)
         );
         allow list: if isAuthenticated() && isValidId(orgId) &&
-          isOrgStaff(orgId) &&
-          hasAssignedBranch(resource.data.get('branchId', null));
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffHasBranchList(orgId) &&
+          resource.data.get('branchId', null) in staffDocData(orgId).assignedBranchIds;
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffHasSingleBranch(orgId) &&
+          resource.data.get('branchId', null) == staffDocData(orgId).get('branchId', '').trim();
+        allow list: if isAuthenticated() && isValidId(orgId) &&
+          isStaffInRolesDirect(orgId, ['manager', 'supervisor', 'cashier', 'waiter', 'kitchen']) &&
+          staffUsesTokenBranchFallback(orgId) &&
+          tokenAllowsBranch(resource.data.get('branchId', null));
         allow create, update: if isAuthenticated() && isValidId(orgId) && !isSuperAdmin() &&
           hasAnyRole(orgId, ['owner', 'tenant_admin', 'manager', 'cashier']) &&
           hasBranchAccess(orgId, request.resource.data.get('branchId', null)) &&

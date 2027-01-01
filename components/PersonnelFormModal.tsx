@@ -105,7 +105,7 @@ interface PersonnelFormModalProps {
   branches: string[];
   onClose: () => void;
   onOpenManageOptions: () => void;
-  onSubmit: (values: StaffProfileFormValues) => Promise<void>;
+  onSubmit: (values: StaffProfileFormValues) => Promise<{ photoWarning?: string } | void>;
 }
 
 type FormTab = 'personal' | 'contact' | 'employment' | 'identification' | 'account';
@@ -656,7 +656,7 @@ export const PersonnelFormModal: React.FC<PersonnelFormModalProps> = ({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      accept="image/jpeg,image/jpg,image/png,image/webp,image/gif"
                       onChange={handlePhotoSelected}
                       className="hidden"
                       id="staff-photo-input"

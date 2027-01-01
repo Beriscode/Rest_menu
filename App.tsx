@@ -37,8 +37,11 @@ import {
 import type { ReservationFormPayload } from './components/ReservationsPanel';
 import {
   doc as firestoreDoc,
+  getDoc as firestoreGetDoc,
   onSnapshot as firestoreOnSnapshot,
   updateDoc as firestoreUpdateDoc,
+  where as firestoreWhere,
+  writeBatch as firestoreWriteBatch,
   increment as firestoreIncrement,
   arrayUnion as firestoreArrayUnion
 } from 'firebase/firestore';
@@ -299,8 +302,11 @@ const App = () => {
   const activeBranchId = resolveActiveBranchId(
     user?.branchId,
     mock.isMockModeActive ? mock.activeBranch : null,
-    undefined
+    user?.assignedBranchIds
   );
+  const assignedBranchIdsKey = Array.isArray(user?.assignedBranchIds)
+    ? `list:${[...new Set(user.assignedBranchIds.map(b => (typeof b === 'string' ? b.trim() : '')).filter(Boolean))].sort().join('|')}`
+    : 'absent';
   const [activeGuestSessionId, setActiveGuestSessionId] = useState<string | null>(null);
   const [supportSession, setSupportSession] = useState<ActiveSupportSession | null>(null);
   const orderIdempotencyKeyRef = useRef<string | null>(null);
@@ -553,7 +559,7 @@ const App = () => {
     feedbackCount: 0,
     pendingReservations: reservations.filter(r => r.status === ReservationStatus.PENDING).length,
     pendingStaff: staffList.filter(s => !s.archived && s.status === UserStatus.PENDING_APPROVAL).length,
-    activeTasks: tasks.filter(t => t.status !== TaskStatus.COMPLETED).length,
+    activeTasks: tasks.filter(t => t.status !== TaskStatus.COMPLETED && t.status !== TaskStatus.CANCELLED).length,
   }), [activeOrders, tables, staffList, tasks, ingredients, reservations]);
 
   useEffect(() => {
@@ -678,6 +684,10 @@ const App = () => {
     const isRestrictedNonStaff = user.role === 'guest' || isReadOnlyViewer;
 
     setCategoriesLoading(true);
+    setCategoriesError(null);
+    setMenuError(null);
+    setInventoryError(null);
+    setOrdersError(null);
     const unsubscribeCategories = firestore.categories.subscribe(
       user.organizationId,
       async (data) => {
@@ -700,13 +710,21 @@ const App = () => {
         }
       },
       (err: any) => {
-        console.error('Categories subscription error:', err);
+        console.error('Categories subscription error:', {
+          path: `organizations/${user.organizationId}/categories`,
+          organizationId: user.organizationId,
+          role: user.role,
+          uid: user.uid,
+          branchId: activeBranchId,
+          code: err?.code,
+          message: err?.message || String(err),
+        });
         if (user.role === 'guest') {
           setCategories([]);
           setCategoriesError(null);
           setCategoriesLoading(false);
         } else {
-          setCategoriesError(err.message || 'Failed to load categories');
+          setCategoriesError(`[categories${err?.code ? ` / ${err.code}` : ''}] ${err.message || 'Failed to load categories'}`);
           setCategoriesLoading(false);
         }
       }
@@ -788,13 +806,21 @@ const App = () => {
       }
     };
     const handleMenuError = (err: any) => {
-      console.error('MenuItems subscription error:', err);
+      console.error('MenuItems subscription error:', {
+        path: `organizations/${user.organizationId}/menuItems`,
+        organizationId: user.organizationId,
+        role: user.role,
+        uid: user.uid,
+        branchId: activeBranchId,
+        code: err?.code,
+        message: err?.message || String(err),
+      });
       if (user.role === 'guest') {
         setMenu([]);
         setMenuError(null);
         setMenuLoading(false);
       } else {
-        setMenuError(err.message || 'Failed to sync menu items');
+        setMenuError(`[menuItems${err?.code ? ` / ${err.code}` : ''}] ${err.message || 'Failed to sync menu items'}`);
         setMenuLoading(false);
       }
     };
@@ -811,47 +837,110 @@ const App = () => {
           handleMenuError
         );
 
+    const isOrgWideRole = ['owner', 'tenant_admin', 'system_admin'].includes(String(user.role || '').toLowerCase());
+    const hasExplicitAssignedBranches = Array.isArray(user.assignedBranchIds);
+    const staffBranchIds: string[] = isOrgWideRole
+      ? []
+      : hasExplicitAssignedBranches
+        ? Array.from(
+            new Set(
+              (user.assignedBranchIds || [])
+                .map(b => (typeof b === 'string' ? b.trim() : ''))
+                .filter(Boolean)
+            )
+          )
+        : Array.from(
+            new Set(
+              [user.branchId, activeBranchId]
+                .map(b => (typeof b === 'string' ? b.trim() : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 1);
+
     setInventoryLoading(!isRestrictedNonStaff);
     if (isRestrictedNonStaff) {
       setIngredients([]);
       setInventoryError(null);
     }
-    const unsubscribeInventory = !isRestrictedNonStaff ? firestore.inventory.subscribe(
-      user.organizationId,
-      async (data) => {
-        if (data.length === 0) {
-          setIngredients([]);
-          setInventoryLoading(false);
-          setInventoryError(null);
-        } else {
-          const mappedIngredients: Ingredient[] = data
-            .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
-            .map(doc => ({
-              id: doc.id,
-              name: doc.name,
-              stock: doc.currentStock,
-              unit: doc.unitOfMeasure
-            }));
-          const sorted = mappedIngredients.sort((a,b) => a.name.localeCompare(b.name));
-          setIngredients(sorted);
-          setInventoryLoading(false);
-          setInventoryError(null);
-        }
-      },
-      (err: any) => {
-        console.error('Inventory subscription error:', {
-          path: `organizations/${user.organizationId}/inventory`,
-          organizationId: user.organizationId,
-          role: user.role,
-          uid: user.uid,
-          branchId: activeBranchId,
-          code: err?.code,
-          message: err?.message || String(err),
-        });
-        setInventoryError(err.message || 'Failed to sync inventory');
+    const handleInventoryData = (data: any[]) => {
+      if (data.length === 0) {
+        setIngredients([]);
         setInventoryLoading(false);
+        setInventoryError(null);
+      } else {
+        const mappedIngredients: Ingredient[] = data
+          .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+          .map(doc => ({
+            id: doc.id,
+            name: doc.name,
+            stock: doc.currentStock,
+            unit: doc.unitOfMeasure
+          }));
+        const sorted = mappedIngredients.sort((a, b) => a.name.localeCompare(b.name));
+        setIngredients(sorted);
+        setInventoryLoading(false);
+        setInventoryError(null);
       }
-    ) : () => {};
+    };
+    const handleInventoryError = (err: any) => {
+      console.error('Inventory subscription error:', {
+        path: `organizations/${user.organizationId}/inventory`,
+        organizationId: user.organizationId,
+        role: user.role,
+        uid: user.uid,
+        branchId: activeBranchId,
+        staffBranchIds,
+        code: err?.code,
+        message: err?.message || String(err),
+      });
+      setInventoryError(err.message || 'Failed to sync inventory');
+      setInventoryLoading(false);
+    };
+
+    let unsubscribeInventory: () => void = () => {};
+    if (!isRestrictedNonStaff) {
+      if (isOrgWideRole) {
+        unsubscribeInventory = firestore.inventory.subscribe(
+          user.organizationId,
+          handleInventoryData,
+          handleInventoryError
+        );
+      } else if (staffBranchIds.length === 0) {
+        setIngredients([]);
+        setInventoryLoading(false);
+        setInventoryError(null);
+      } else if (staffBranchIds.length === 1) {
+        unsubscribeInventory = firestore.inventory.subscribe(
+          user.organizationId,
+          handleInventoryData,
+          handleInventoryError,
+          [firestoreWhere('branchId', '==', staffBranchIds[0])]
+        );
+      } else {
+        const docsByBranch = new Map<string, any[]>();
+        const flushInventory = () => {
+          const byId = new Map<string, any>();
+          docsByBranch.forEach(branchDocs => {
+            branchDocs.forEach(d => byId.set(d.id, d));
+          });
+          handleInventoryData(Array.from(byId.values()));
+        };
+        const unsubs = staffBranchIds.map(branchId =>
+          firestore.inventory.subscribe(
+            user.organizationId!,
+            (branchDocs) => {
+              docsByBranch.set(branchId, branchDocs);
+              flushInventory();
+            },
+            handleInventoryError,
+            [firestoreWhere('branchId', '==', branchId)]
+          )
+        );
+        unsubscribeInventory = () => {
+          unsubs.forEach(unsub => unsub());
+        };
+      }
+    }
 
     setOrdersLoading(!isReadOnlyViewer);
     if (isReadOnlyViewer) {
@@ -932,23 +1021,81 @@ const App = () => {
           role: user.role,
           uid: user.uid,
           branchId: activeBranchId,
+          staffBranchIds,
+          isOrgWideRole,
+          hasExplicitAssignedBranches,
+          userBranchId: user.branchId,
+          userAssignedBranchIds: user.assignedBranchIds,
           code: err?.code,
           message: err?.message || String(err),
         });
-        setOrdersError(err.message || 'Failed to sync active orders');
+        const branchLabel = isOrgWideRole ? 'org-wide' : `branch=${staffBranchIds.join(',') || 'none'}`;
+        setOrdersError(`[orders (${branchLabel})${err?.code ? ` / ${err.code}` : ''}] ${err.message || 'Failed to sync active orders'}`);
         setOrdersLoading(false);
       }
     };
 
     let unsubscribeOrders: () => void = () => {};
     if (!isReadOnlyViewer) {
-      if (user.role === 'kitchen') {
-        // Static rules compliance for kitchen role: only PAY_AFTER or PAID orders may be queried.
-        let payAfterDocs: any[] = [];
-        let paidDocs: any[] = [];
+      if (user.role === 'guest') {
+        unsubscribeOrders = firestore.orders.subscribeQuery(
+          user.organizationId,
+          {
+            where: [{
+              field: 'customerId',
+              operator: '==' as const,
+              value: user.uid
+            }],
+            limit: 50
+          },
+          (data) => {
+            const mappedOrders: Order[] = data
+              .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+              .map(mapOrderDoc);
+            mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
+            setActiveOrders(mappedOrders);
+            saveGuestSessionOrders(user.uid, mappedOrders);
+            setOrdersLoading(false);
+            setOrdersError(null);
+          },
+          handleOrdersError
+        );
+      } else if (isOrgWideRole) {
+        unsubscribeOrders = firestore.orders.subscribeQuery(
+          user.organizationId,
+          {
+            where: [{
+              field: 'status',
+              operator: 'in' as const,
+              value: activeOrderStatuses
+            }],
+            limit: 100
+          },
+          (data) => {
+            const mappedOrders: Order[] = data
+              .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
+              .map(mapOrderDoc);
+            mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
+            setActiveOrders(mappedOrders);
+            setOrdersLoading(false);
+            setOrdersError(null);
+          },
+          handleOrdersError
+        );
+      } else if (staffBranchIds.length === 0) {
+        setActiveOrders([]);
+        setOrdersLoading(false);
+        setOrdersError(null);
+      } else if (user.role === 'kitchen') {
+        // Static rules compliance for kitchen role: branch-scoped and only PAY_AFTER or PAID orders.
+        const payAfterByBranch = new Map<string, any[]>();
+        const paidByBranch = new Map<string, any[]>();
         const flushKitchenOrders = () => {
           const byId = new Map<string, Order>();
-          [...payAfterDocs, ...paidDocs]
+          const combined: any[] = [];
+          payAfterByBranch.forEach(list => combined.push(...list));
+          paidByBranch.forEach(list => combined.push(...list));
+          combined
             .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
             .filter(doc => activeOrderStatuses.includes(doc.status))
             .filter(doc => !isPayNowUnpaidOrder(doc))
@@ -958,58 +1105,75 @@ const App = () => {
           setOrdersLoading(false);
           setOrdersError(null);
         };
-        const unsubPayAfter = firestore.orders.subscribeQuery(
-          user.organizationId,
-          { where: [{ field: 'paymentTiming', operator: '==' as const, value: 'PAY_AFTER' }], limit: 100 },
-          (data) => { payAfterDocs = data; flushKitchenOrders(); },
-          handleOrdersError
-        );
-        const unsubPaid = firestore.orders.subscribeQuery(
-          user.organizationId,
-          { where: [{ field: 'paymentStatus', operator: '==' as const, value: 'PAID' }], limit: 50 },
-          (data) => { paidDocs = data; flushKitchenOrders(); },
-          handleOrdersError
-        );
+        const unsubs: Array<() => void> = [];
+        staffBranchIds.forEach(branchId => {
+          unsubs.push(
+            firestore.orders.subscribeQuery(
+              user.organizationId!,
+              {
+                where: [
+                  { field: 'branchId', operator: '==' as const, value: branchId },
+                  { field: 'paymentTiming', operator: '==' as const, value: 'PAY_AFTER' }
+                ],
+                limit: 100
+              },
+              (data) => { payAfterByBranch.set(branchId, data); flushKitchenOrders(); },
+              handleOrdersError
+            )
+          );
+          unsubs.push(
+            firestore.orders.subscribeQuery(
+              user.organizationId!,
+              {
+                where: [
+                  { field: 'branchId', operator: '==' as const, value: branchId },
+                  { field: 'paymentStatus', operator: '==' as const, value: 'PAID' }
+                ],
+                limit: 50
+              },
+              (data) => { paidByBranch.set(branchId, data); flushKitchenOrders(); },
+              handleOrdersError
+            )
+          );
+        });
         unsubscribeOrders = () => {
-          unsubPayAfter();
-          unsubPaid();
+          unsubs.forEach(unsub => unsub());
         };
       } else {
-        const activeOrdersQuery = user.role === 'guest'
-          ? {
-              where: [{
-                field: 'customerId',
-                operator: '==' as const,
-                value: user.uid
-              }],
-              limit: 50
-            }
-          : {
-              where: [{
-                field: 'status',
-                operator: 'in' as const,
-                value: activeOrderStatuses
-              }],
-              limit: 100
-            };
-
-        unsubscribeOrders = firestore.orders.subscribeQuery(
-          user.organizationId,
-          activeOrdersQuery,
-          (data) => {
-            const mappedOrders: Order[] = data
+        // Non-owner, non-kitchen staff: query per assigned branch with == to avoid combining two `in` clauses.
+        const ordersByBranch = new Map<string, any[]>();
+        const flushStaffOrders = () => {
+          const byId = new Map<string, Order>();
+          ordersByBranch.forEach(branchDocs => {
+            branchDocs
               .filter(doc => matchesActiveBranch(doc.branchId, activeBranchId))
-              .map(mapOrderDoc);
-            mappedOrders.sort((a, b) => b.timestamp - a.timestamp);
-            setActiveOrders(mappedOrders);
-            if (user.role === 'guest') {
-              saveGuestSessionOrders(user.uid, mappedOrders);
-            }
-            setOrdersLoading(false);
-            setOrdersError(null);
-          },
-          handleOrdersError
+              .forEach(doc => byId.set(doc.id, mapOrderDoc(doc)));
+          });
+          const mappedOrders = Array.from(byId.values()).sort((a, b) => b.timestamp - a.timestamp);
+          setActiveOrders(mappedOrders);
+          setOrdersLoading(false);
+          setOrdersError(null);
+        };
+        const unsubs = staffBranchIds.map(branchId =>
+          firestore.orders.subscribeQuery(
+            user.organizationId!,
+            {
+              where: [
+                { field: 'branchId', operator: '==' as const, value: branchId },
+                { field: 'status', operator: 'in' as const, value: activeOrderStatuses }
+              ],
+              limit: 100
+            },
+            (data) => {
+              ordersByBranch.set(branchId, data);
+              flushStaffOrders();
+            },
+            handleOrdersError
+          )
         );
+        unsubscribeOrders = () => {
+          unsubs.forEach(unsub => unsub());
+        };
       }
     }
 
@@ -1155,7 +1319,8 @@ const App = () => {
           assignedToName: doc.assignedToName || '',
           createdAt: doc.createdAt || Date.now(),
           updatedAt: doc.updatedAt || Date.now(),
-          createdByCode: doc.createdByCode || doc.createdBy || 'SYSTEM'
+          createdByCode: doc.createdByCode || doc.createdBy || 'SYSTEM',
+          dueDate: typeof doc.dueDate === 'number' ? doc.dueDate : undefined
         }));
         mappedTasks.sort((a, b) => b.createdAt - a.createdAt);
         setTasks(mappedTasks);
@@ -1353,7 +1518,7 @@ const App = () => {
       unsubscribeOrgProfile();
       unsubscribeSubscriptions();
     };
-  }, [user?.organizationId, user?.uid, user?.role, activeBranchId, mock.isMockModeActive]);
+  }, [user?.organizationId, user?.uid, user?.role, activeBranchId, assignedBranchIdsKey, mock.isMockModeActive]);
 
   const cleanDeepLinkUrlIfResolved = useCallback(() => {
     try {
@@ -1947,6 +2112,11 @@ const App = () => {
       if (!RESERVATIONS_ACCESS.includes(targetUser.role)) return false;
       const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
       return roleDef?.permissions.includes(Permission.VIEW_RESERVATIONS) || false;
+    }
+    if (view === 'ADMIN_TASKS') {
+      if (!STAFF_VIEW_ACCESS.includes(targetUser.role)) return false;
+      const roleDef = roleDefinitions.find(r => r.id === targetUser.role);
+      return roleDef?.permissions.includes(Permission.VIEW_TASKS) || false;
     }
     if (view.startsWith('ADMIN') || view === 'MAP_OVERLAY') {
       if (!ADMIN_ACCESS.includes(targetUser.role)) return false;
@@ -3274,7 +3444,8 @@ const App = () => {
           status: taskInput.status,
           assignedToCode: taskInput.assignedToCode || '',
           assignedToName: taskInput.assignedToName || '',
-          createdByCode
+          createdByCode,
+          ...(typeof taskInput.dueDate === 'number' ? { dueDate: taskInput.dueDate } : {})
         },
         user.uid
       );
@@ -3302,7 +3473,8 @@ const App = () => {
           priority: updatedTask.priority,
           status: updatedTask.status,
           assignedToCode: updatedTask.assignedToCode || '',
-          assignedToName: updatedTask.assignedToName || ''
+          assignedToName: updatedTask.assignedToName || '',
+          dueDate: typeof updatedTask.dueDate === 'number' ? updatedTask.dueDate : null
         },
         user.uid
       );
@@ -3801,29 +3973,44 @@ const App = () => {
 
     if (!updatedViaFunction) {
       try {
-        await firestore.staff.update(user.organizationId, staffId, { role: normalizedRole as any }, performedBy);
-
+        if (!firestoreDb) {
+          throw new Error('Firestore is not initialized.');
+        }
+        const nowMs = Date.now();
+        const staffRef = firestoreDoc(firestoreDb, 'organizations', user.organizationId, 'staff', staffId);
         const membershipId = `${user.organizationId}_${staffId}`;
-        try {
-          const existingMembership = await firestore.memberships.getById(membershipId);
-          if (existingMembership) {
-            await firestore.memberships.update(membershipId, { role: normalizedRole }, performedBy);
-          }
-        } catch (memErr) {
-          console.warn('Failed to sync membership role:', memErr);
+        const membershipRef = firestoreDoc(firestoreDb, 'memberships', membershipId);
+        const existingMembership = await firestoreGetDoc(membershipRef);
+
+        const batch = firestoreWriteBatch(firestoreDb);
+        batch.update(staffRef, {
+          role: normalizedRole,
+          updatedAt: nowMs,
+          updatedBy: performedBy,
+        });
+
+        if (existingMembership.exists()) {
+          batch.update(membershipRef, {
+            role: normalizedRole,
+            updatedAt: nowMs,
+            updatedBy: performedBy,
+          });
         }
 
         if (user.role === 'system_admin') {
-          try {
-            await firestore.users.update(staffId, {
+          const userRef = firestoreDoc(firestoreDb, 'users', staffId);
+          const existingUser = await firestoreGetDoc(userRef);
+          if (existingUser.exists()) {
+            batch.update(userRef, {
               role: normalizedRole,
-              globalRole: normalizedRole === 'system_admin' ? 'system_admin' : 'USER'
-            } as any, performedBy);
-          } catch (userErr) {
-            console.warn('Failed to sync global user role:', userErr);
+              globalRole: normalizedRole === 'system_admin' ? 'system_admin' : 'USER',
+              updatedAt: nowMs,
+              updatedBy: performedBy,
+            });
           }
         }
 
+        await batch.commit();
         logAction('STAFF_ROLE_UPDATED', 'User', staffId, ActionOutcome.SUCCESS, `Assigned role updated to ${normalizedRole}.`);
       } catch (err: any) {
         console.error('Failed to update staff role:', err);
@@ -3946,21 +4133,29 @@ const App = () => {
       targetDocId = generateStaffDocumentId();
     }
 
-    // Handle photo upload / change / removal
+    // Handle photo upload / change / removal (non-blocking so core profile & Auth record are never lost)
     let avatarUrl = values.existingPhotoUrl || '';
     let photoStoragePath = values.existingPhotoStoragePath || '';
     const previousStoragePath = values.existingPhotoStoragePath || '';
+    let storagePathToDeleteAfterSave = '';
+    let photoUploadWarning = '';
 
     if (values.photoFile) {
-      const uploaded = await uploadStaffPhoto(orgId, targetDocId, values.photoFile);
-      avatarUrl = uploaded.url;
-      photoStoragePath = uploaded.storagePath;
-      if (previousStoragePath && previousStoragePath !== uploaded.storagePath) {
-        await deleteStaffPhoto(previousStoragePath);
+      try {
+        const uploaded = await uploadStaffPhoto(orgId, targetDocId, values.photoFile);
+        avatarUrl = uploaded.url;
+        photoStoragePath = uploaded.storagePath;
+        if (previousStoragePath && previousStoragePath !== uploaded.storagePath) {
+          storagePathToDeleteAfterSave = previousStoragePath;
+        }
+      } catch (photoErr: any) {
+        const detail = photoErr?.message || 'Unable to upload profile photo.';
+        console.warn('[Staff] Profile photo upload failed; proceeding with core profile save:', photoErr);
+        photoUploadWarning = `Staff profile saved, but photo upload failed: ${detail} Edit this profile to retry uploading the photo.`;
       }
     } else if (values.removePhoto) {
       if (previousStoragePath) {
-        await deleteStaffPhoto(previousStoragePath);
+        storagePathToDeleteAfterSave = previousStoragePath;
       }
       avatarUrl = '';
       photoStoragePath = '';
@@ -4051,12 +4246,16 @@ const App = () => {
           ? `Linked login account and migrated profile for ${fullName} (${values.staffCode}).`
           : `Updated profile for ${fullName} (${values.staffCode}).`
       );
-      showQRToast(
-        supersededProfileDocId
-          ? `Login account created and linked to ${fullName}.`
-          : `Updated staff profile for ${fullName}.`,
-        'success'
-      );
+      if (photoUploadWarning) {
+        showQRToast(photoUploadWarning, 'warning');
+      } else {
+        showQRToast(
+          supersededProfileDocId
+            ? `Login account created and linked to ${fullName}.`
+            : `Updated staff profile for ${fullName}.`,
+          'success'
+        );
+      }
     } else if (hasLoginAccount && linkedUid && targetDocId === linkedUid) {
       // Cloud function already created the base staff document; enrich it with full HR profile fields
       await firestore.staff.update(orgId, targetDocId, profilePayload as any, performedBy);
@@ -4067,7 +4266,11 @@ const App = () => {
         ActionOutcome.SUCCESS,
         `Registered ${fullName} (${values.staffCode}) with login account (${safeRole}).`
       );
-      showQRToast(`Registered ${fullName} with login account.`, 'success');
+      if (photoUploadWarning) {
+        showQRToast(photoUploadWarning, 'warning');
+      } else {
+        showQRToast(`Registered ${fullName} with login account.`, 'success');
+      }
     } else {
       await firestore.staff.set(
         orgId,
@@ -4086,7 +4289,19 @@ const App = () => {
         ActionOutcome.SUCCESS,
         `Registered employee profile for ${fullName} (${values.staffCode}).`
       );
-      showQRToast(`Registered employee profile for ${fullName}.`, 'success');
+      if (photoUploadWarning) {
+        showQRToast(photoUploadWarning, 'warning');
+      } else {
+        showQRToast(`Registered employee profile for ${fullName}.`, 'success');
+      }
+    }
+
+    if (storagePathToDeleteAfterSave) {
+      await deleteStaffPhoto(storagePathToDeleteAfterSave);
+    }
+
+    if (photoUploadWarning) {
+      return { photoWarning: photoUploadWarning };
     }
   }, [user, staffList, hasPermission, handleUpdateStaffRole, logAction, showQRToast]);
 
@@ -5286,7 +5501,13 @@ const App = () => {
               {activeView.startsWith('ADMIN') && activeView !== 'ADMIN_SETTINGS' && (
                 <ProtectedRoute
                   user={user}
-                  allowedRoles={activeView === 'ADMIN_RESERVATIONS' ? RESERVATIONS_ACCESS : ADMIN_ACCESS}
+                  allowedRoles={
+                    activeView === 'ADMIN_RESERVATIONS'
+                      ? RESERVATIONS_ACCESS
+                      : activeView === 'ADMIN_TASKS'
+                        ? STAFF_VIEW_ACCESS
+                        : ADMIN_ACCESS
+                  }
                   onUnauthorized={handleUnauthorizedRoute}
                 >
                   {canAccessView(activeView, user) ? (

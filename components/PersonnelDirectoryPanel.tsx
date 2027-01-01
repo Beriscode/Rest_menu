@@ -31,7 +31,7 @@ interface PersonnelDirectoryPanelProps {
   currentUserId?: string;
   currentUserName?: string;
   organizationProfile?: OrganizationProfile | null;
-  onSaveStaffProfile: (values: StaffProfileFormValues) => Promise<void>;
+  onSaveStaffProfile: (values: StaffProfileFormValues) => Promise<{ photoWarning?: string } | void>;
   onUpdateStaffStatus?: (staffId: string, status: UserStatus) => Promise<void> | void;
   onUpdateStaffRole?: (staffId: string, role: Role) => Promise<void> | void;
   onArchiveStaffProfile?: (staff: UserProfile, archived: boolean) => Promise<void>;
@@ -90,7 +90,7 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
   const [archiveConfirmTarget, setArchiveConfirmTarget] = useState<UserProfile | null>(null);
 
   const [updatingStaffId, setUpdatingStaffId] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
   const [isMockInviteOpen, setIsMockInviteOpen] = useState(false);
   const [mockInviteName, setMockInviteName] = useState('');
   const [mockInviteEmail, setMockInviteEmail] = useState('');
@@ -232,7 +232,14 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
   };
 
   const handleFormSubmit = async (values: StaffProfileFormValues) => {
-    await onSaveStaffProfile(values);
+    const result = await onSaveStaffProfile(values);
+    if (result?.photoWarning) {
+      setBanner({
+        type: 'warning',
+        message: result.photoWarning,
+      });
+      return;
+    }
     setBanner({
       type: 'success',
       message: values.isEdit
@@ -499,11 +506,13 @@ export const PersonnelDirectoryPanel: React.FC<PersonnelDirectoryPanelProps> = (
             className={`px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between gap-3 border ${
               banner.type === 'success'
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-500/60 text-emerald-900 dark:text-emerald-100'
-                : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-500/60 text-rose-800 dark:text-rose-100'
+                : banner.type === 'warning'
+                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/60 text-amber-900 dark:text-amber-100'
+                  : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-500/60 text-rose-800 dark:text-rose-100'
             }`}
           >
             <div className="flex items-center gap-2.5">
-              <i className={`fas ${banner.type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation'}`}></i>
+              <i className={`fas ${banner.type === 'success' ? 'fa-circle-check' : banner.type === 'warning' ? 'fa-triangle-exclamation' : 'fa-circle-exclamation'}`}></i>
               <span>{banner.message}</span>
             </div>
             <button type="button" onClick={() => setBanner(null)} className="opacity-70 hover:opacity-100">

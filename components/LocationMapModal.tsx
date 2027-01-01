@@ -3,6 +3,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db as firestoreDb } from '../lib/firebase';
 import { Role } from '../types';
 import { PublicBusinessLocationDoc } from '../types/firestoreSchema';
+import { FirestoreCollections } from '../services/repository';
 
 export interface LocationMapModalProps {
   isOpen: boolean;
@@ -153,7 +154,7 @@ export const LocationMapModal: React.FC<LocationMapModalProps> = ({
     setLoading(true);
     setLoadError(null);
 
-    const ref = doc(firestoreDb, 'organizations', safeOrgId, 'publicProfile', 'location');
+    const ref = doc(firestoreDb, FirestoreCollections.ORGANIZATIONS, safeOrgId, FirestoreCollections.PUBLIC_PROFILE, 'location');
     getDoc(ref)
       .then((snap) => {
         if (cancelled) return;
@@ -318,7 +319,7 @@ export const LocationMapModal: React.FC<LocationMapModalProps> = ({
       if (!firestoreDb) {
         throw new Error('Database connection is unavailable.');
       }
-      const ref = doc(firestoreDb, 'organizations', safeOrgId, 'publicProfile', 'location');
+      const ref = doc(firestoreDb, FirestoreCollections.ORGANIZATIONS, safeOrgId, FirestoreCollections.PUBLIC_PROFILE, 'location');
       await setDoc(ref, payload);
       setLocationDoc(payload);
       setSaveSuccess('Business location saved.');

@@ -118,7 +118,7 @@ interface AdminViewProps {
     onUpdateStaffStatus?: (phone: string, status: UserStatus) => Promise<void> | void;
     onUpdateStaffRole?: (staffId: string, role: Role) => Promise<void> | void;
     onRegisterStaff?: (name: string, email: string, role: Role, password: string) => Promise<void>;
-    onSaveStaffProfile?: (values: StaffProfileFormValues) => Promise<void>;
+    onSaveStaffProfile?: (values: StaffProfileFormValues) => Promise<{ photoWarning?: string } | void>;
     onArchiveStaffProfile?: (staff: UserProfile, archived: boolean) => Promise<void>;
     onSavePersonnelSettings?: (next: {
         customDepartments: string[];
@@ -1495,6 +1495,9 @@ const AdminView: React.FC<AdminViewProps> = ({
     const canViewAuditTrail = currentUserRole === 'owner' || currentUserRole === 'manager' || currentUserRole === 'system_admin';
     const canManageMenu = !isReadOnlyAdmin && db.canManageMenu(currentUserRole || 'guest');
     const canManageFloor = !isReadOnlyAdmin && ['owner', 'manager'].includes(currentUserRole || '');
+    const hasPermission = (perm: Permission): boolean =>
+        roleDefinitions.find(r => r.id === currentUserRole)?.permissions.includes(perm) || false;
+    const canManageTasks = hasPermission(Permission.MANAGE_TASKS) && !isReadOnlyAdmin;
     const activeOrgPlan = normalizePlan(billingStatus?.organization?.plan || organizationProfile?.plan);
     const activeOrgStatus = (billingStatus?.organization?.status || organizationProfile?.status || 'ACTIVE') as OrganizationStatus;
     const canUseAiDigitizer = MENU_DIGITALIZATION_ENABLED && !isReadOnlyAdmin && hasPlanFeature(activeOrgPlan, 'AI_MENU_DIGITIZER');
@@ -1903,6 +1906,14 @@ const AdminView: React.FC<AdminViewProps> = ({
                             onClick={() => { setEditingRole(null); setIsRoleModalOpen(true); }}
                         >
                             <i className="fas fa-plus-circle text-xs"></i> New Protocol
+                        </Button>
+                    )}
+                    {activeSection === 'ADMIN_TASKS' && canManageTasks && (
+                        <Button
+                            size="sm"
+                            onClick={() => { setEditingTask(null); setIsTaskModalOpen(true); }}
+                        >
+                            <i className="fas fa-plus text-xs"></i> New Task
                         </Button>
                     )}
                     {activeSection === 'ADMIN_MENU' && (
@@ -2566,9 +2577,19 @@ const AdminView: React.FC<AdminViewProps> = ({
                 {activeSection === 'ADMIN_TASKS' && (
                     <div className="w-full space-y-4 pb-6">
                         {tasks.length === 0 ? (
-                            <div className="flex flex-col items-center justify-center h-[50vh] opacity-10">
-                                <i className="fas fa-list-check text-8xl mb-8"></i>
-                                <p className="text-xl font-black uppercase tracking-[0.5em]">No Active Deployments</p>
+                            <div className="flex flex-col items-center justify-center h-[50vh] gap-5">
+                                <div className="flex flex-col items-center opacity-20">
+                                    <i className="fas fa-list-check text-8xl mb-6"></i>
+                                    <p className="text-xl font-black uppercase tracking-[0.5em]">No Active Deployments</p>
+                                </div>
+                                {canManageTasks && (
+                                    <Button
+                                        size="sm"
+                                        onClick={() => { setEditingTask(null); setIsTaskModalOpen(true); }}
+                                    >
+                                        <i className="fas fa-plus text-xs"></i> New Task
+                                    </Button>
+                                )}
                             </div>
                         ) : (
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 animate-in fade-in duration-500">

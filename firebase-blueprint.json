@@ -67,6 +67,7 @@
         "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "CANCELLED"] },
         "plan": { "type": "string", "enum": ["BASIC", "PRO", "ENTERPRISE"] },
         "contactEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "defaultBranchId": { "type": "string", "maxLength": 128 },
         "billingProviderId": { "type": "string", "maxLength": 128 },
         "settings": { "type": "object" },
         "trialEndsAt": { "type": "number" },
@@ -165,6 +166,34 @@
     "/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/Organization" },
       "description": "Tenant organization root documents"
+    },
+    "/organizations/{orgId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Organization physical branches (default branch ID: br_main)"
+    },
+    "/organizations/{orgId}/guestSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "QR guest dining sessions (created lazily on first guest visit)"
+    },
+    "/organizations/{orgId}/promotions/{promoId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Organization promotional offers"
+    },
+    "/organizations/{orgId}/ratings/{ratingId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Guest order ratings (created lazily)"
+    },
+    "/organizations/{orgId}/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Guest complaints and feedback"
+    },
+    "/organizations/{orgId}/dailySalesReports/{reportId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Aggregated daily sales reports (Admin SDK / Cloud Functions only, created lazily)"
+    },
+    "/organizations/{orgId}/publicProfile/{profileId}": {
+      "schema": { "$ref": "#/entities/TenantDocument" },
+      "description": "Public business profile documents (e.g. location)"
     },
     "/organizations/{orgId}/staff/{staffId}": {
       "schema": { "$ref": "#/entities/StaffMember" },

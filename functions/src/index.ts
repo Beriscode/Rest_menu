@@ -15,6 +15,8 @@ const ALLOWED_STAFF_ROLES = new Set([
 ]);
 
 const PRIVILEGED_CREATION_ROLES = new Set(['owner', 'system_admin']);
+const DEFAULT_BRANCH_ID = 'br_main';
+const DEFAULT_BRANCH_NAME = 'Main Branch';
 
 export const createStaffUser = onCall(async (request) => {
   const { data, auth } = request;
@@ -67,51 +69,14 @@ export const createStaffUser = onCall(async (request) => {
     throw new HttpsError('invalid-argument', `Unsupported staff role: ${normalizedRole}`);
   }
 
-  // Authorize based on authoritative RBAC source
-  const callerId = auth.uid;
+  // Authorize based on authoritative RBAC source (supports staff/{uid} with fallback to memberships/{orgId}_{uid})
+  const { callerId, callerRole, isSystemAdmin } = await assertAuthorizedManager(auth, organizationId);
   const db = admin.firestore();
 
-  const tokenRole = auth.token?.role ? String(auth.token.role).toLowerCase() : null;
-  let isSystemAdmin = tokenRole === 'system_admin';
-
-  const callerUserDoc = await db.doc(`users/${callerId}`).get();
-  if (callerUserDoc.exists) {
-    const callerUserData = callerUserDoc.data();
-    const userStatus = callerUserData?.status ? String(callerUserData.status).toUpperCase() : 'ACTIVE';
-    if (userStatus !== 'ACTIVE') {
-      throw new HttpsError('permission-denied', 'Caller account is not active.');
-    }
-    const docRole = callerUserData?.role ? String(callerUserData.role).toLowerCase() : null;
-    const docGlobalRole = callerUserData?.globalRole ? String(callerUserData.globalRole).toLowerCase() : null;
-    if (docRole === 'system_admin' || docGlobalRole === 'system_admin') {
-      isSystemAdmin = true;
-    }
-  }
-
   if (!isSystemAdmin) {
-    const callerStaffRef = db.doc(`organizations/${organizationId}/staff/${callerId}`);
-    const callerStaffDoc = await callerStaffRef.get();
-
-    if (!callerStaffDoc.exists) {
-      throw new HttpsError('permission-denied', 'Caller is not part of the organization.');
-    }
-
-    const callerData = callerStaffDoc.data();
-    const callerStatus = callerData?.status ? String(callerData.status).toUpperCase() : '';
-    if (callerStatus !== 'ACTIVE') {
-      throw new HttpsError('permission-denied', 'Caller staff record is not active.');
-    }
-
-    const callerRole = callerData?.role ? String(callerData.role).toLowerCase() : null;
-
-    if (callerRole !== 'manager' && callerRole !== 'owner' && callerRole !== 'system_admin') {
-      throw new HttpsError('permission-denied', 'Caller does not have sufficient permissions to create staff.');
-    }
-
-    if (normalizedRole === 'system_admin' && callerRole !== 'system_admin') {
+    if (normalizedRole === 'system_admin') {
       throw new HttpsError('permission-denied', 'Only a System Admin can assign the system_admin role.');
     }
-
     if (callerRole === 'manager' && PRIVILEGED_CREATION_ROLES.has(normalizedRole)) {
       throw new HttpsError('permission-denied', 'Managers cannot create Owner or System Admin accounts.');
     }
@@ -403,6 +368,8 @@ export const bootstrapAdmin = onCall(async (request) => {
 
     const orgRef = db.doc(`organizations/${organizationId}`);
     const orgSnap = await tx.get(orgRef);
+    const branchRef = db.doc(`organizations/${organizationId}/branches/${DEFAULT_BRANCH_ID}`);
+    const branchSnap = await tx.get(branchRef);
     const userRef = db.doc(`users/${callerId}`);
     const staffRef = db.doc(`organizations/${organizationId}/staff/${callerId}`);
     const membershipRef = db.doc(`memberships/${membershipId}`);
@@ -425,11 +392,34 @@ export const bootstrapAdmin = onCall(async (request) => {
         status: 'ACTIVE',
         plan: 'ENTERPRISE',
         contactEmail: email,
+        defaultBranchId: DEFAULT_BRANCH_ID,
         settings: {
           currency: 'ETB',
           timezone: 'Africa/Addis_Ababa',
           taxRate: 0.15,
         },
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: callerId,
+      });
+    } else if (!orgSnap.data()?.defaultBranchId) {
+      tx.set(
+        orgRef,
+        {
+          defaultBranchId: DEFAULT_BRANCH_ID,
+          updatedAt: nowMs,
+        },
+        { merge: true }
+      );
+    }
+
+    if (!branchSnap.exists) {
+      tx.set(branchRef, {
+        id: DEFAULT_BRANCH_ID,
+        organizationId,
+        name: DEFAULT_BRANCH_NAME,
+        status: 'ACTIVE',
+        isDefault: true,
         createdAt: nowMs,
         updatedAt: nowMs,
         createdBy: callerId,
@@ -823,4 +813,117 @@ export const logSupportAccess = onCall({ region: 'us-central1' }, async (request
   };
 });
 
+/**
+ * Provision a new tenant organization with the standardized root + default branch structure.
+ * Transactional subcollections (payments, dailySalesReports, ratings, guestSessions, recipes,
+ * orders, inventory) are intentionally left to be created lazily on first write.
+ */
+export const createOrganization = onCall({ region: 'us-central1' }, async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  if (auth.token?.firebase?.sign_in_provider === 'anonymous') {
+    throw new HttpsError('permission-denied', 'Anonymous accounts cannot create organizations.');
+  }
 
+  const db = admin.firestore();
+  const callerSnap = await db.doc(`users/${auth.uid}`).get();
+  const callerData = callerSnap.data() || {};
+  const isLiveSystemAdmin =
+    String(callerData.globalRole || '').toLowerCase() === 'system_admin' &&
+    String(callerData.status || 'ACTIVE').toUpperCase() === 'ACTIVE';
+
+  if (!isLiveSystemAdmin) {
+    throw new HttpsError('permission-denied', 'Only active system_admin accounts can provision organizations.');
+  }
+
+  const organizationId = String(request.data?.organizationId || '').trim();
+  const name = String(request.data?.name || '').trim();
+  const contactEmail = String(request.data?.contactEmail || auth.token?.email || '').trim().toLowerCase();
+  const rawPlan = String(request.data?.plan || 'BASIC').trim().toUpperCase();
+  const plan = rawPlan === 'PRO' || rawPlan === 'ENTERPRISE' ? rawPlan : 'BASIC';
+  const currency = String(request.data?.currency || 'ETB').trim().toUpperCase() || 'ETB';
+  const timezone = String(request.data?.timezone || 'Africa/Addis_Ababa').trim() || 'Africa/Addis_Ababa';
+  const rawTaxRate = Number(request.data?.taxRate ?? 0.15);
+  const taxRate = Number.isFinite(rawTaxRate) && rawTaxRate >= 0 && rawTaxRate <= 1 ? rawTaxRate : 0.15;
+
+  if (!organizationId || !/^[a-zA-Z0-9_-]{2,128}$/.test(organizationId)) {
+    throw new HttpsError('invalid-argument', 'Valid organizationId is required (2-128 alphanumeric, underscore, or hyphen chars).');
+  }
+  if (!name || name.length > 150) {
+    throw new HttpsError('invalid-argument', 'Organization name is required (max 150 chars).');
+  }
+
+  const nowMs = Date.now();
+  const orgRef = db.doc(`organizations/${organizationId}`);
+  const branchRef = db.doc(`organizations/${organizationId}/branches/${DEFAULT_BRANCH_ID}`);
+  const auditRef = db.collection(`organizations/${organizationId}/auditLogs`).doc();
+
+  await db.runTransaction(async (tx) => {
+    const [orgSnap, branchSnap] = await Promise.all([tx.get(orgRef), tx.get(branchRef)]);
+
+    if (!orgSnap.exists) {
+      tx.set(orgRef, {
+        id: organizationId,
+        name,
+        status: 'ACTIVE',
+        plan,
+        contactEmail,
+        defaultBranchId: DEFAULT_BRANCH_ID,
+        settings: {
+          currency,
+          timezone,
+          taxRate,
+        },
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: auth.uid,
+      });
+    } else if (!orgSnap.data()?.defaultBranchId) {
+      tx.set(
+        orgRef,
+        {
+          defaultBranchId: DEFAULT_BRANCH_ID,
+          updatedAt: nowMs,
+        },
+        { merge: true }
+      );
+    }
+
+    if (!branchSnap.exists) {
+      tx.set(branchRef, {
+        id: DEFAULT_BRANCH_ID,
+        organizationId,
+        name: DEFAULT_BRANCH_NAME,
+        status: 'ACTIVE',
+        isDefault: true,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: auth.uid,
+      });
+    }
+
+    tx.set(auditRef, {
+      id: auditRef.id,
+      organizationId,
+      timestamp: nowMs,
+      userRole: 'system_admin',
+      userIdentifier: auth.token?.email || auth.uid,
+      action: orgSnap.exists ? 'ORGANIZATION_DEFAULT_BRANCH_ENSURED' : 'ORGANIZATION_CREATED',
+      targetEntityType: 'Organization',
+      targetEntityId: organizationId,
+      outcome: 'SUCCESS',
+      notes: `Ensured default branch ${DEFAULT_BRANCH_ID} (${DEFAULT_BRANCH_NAME}).`,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      createdBy: auth.uid,
+    });
+  });
+
+  return {
+    success: true,
+    organizationId,
+    defaultBranchId: DEFAULT_BRANCH_ID,
+  };
+});

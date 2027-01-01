@@ -592,7 +592,6 @@ async function resolveAuthenticatedRole(
     return 'guest';
   }
 
-  const claimRole = normalizeServerRole(authCtx.decoded?.role);
   const userDoc = await fetchFirestoreDocWithToken(`users/${encodeURIComponent(authCtx.uid)}`, authCtx.token);
   if (userDoc.status !== 200 && userDoc.status !== 404) {
     throw new HttpAuthError(503, 'Unable to verify user account status. Please try again shortly.');
@@ -607,10 +606,6 @@ async function resolveAuthenticatedRole(
     if (globalRole === 'system_admin' || userRole === 'system_admin') {
       return 'system_admin';
     }
-  }
-
-  if (claimRole === 'system_admin') {
-    return 'system_admin';
   }
 
   if (!organizationId || !isValidDocId(organizationId)) {
